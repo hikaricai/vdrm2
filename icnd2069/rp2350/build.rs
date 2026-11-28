@@ -41,6 +41,8 @@ struct Config {
     pwm_width: u8,
     #[serde(default = "default_pattern")]
     pattern: String,
+    #[serde(default, alias = "pattern_rshit")]
+    pattern_rshift: u32,
     #[serde(default = "default_color")]
     color: String,
     gray: Gray,
@@ -469,6 +471,7 @@ fn main() {
     println!("cargo:rustc-env=ICND2069_PWM_WIDTH={}", config.pwm_width);
     let pattern_name = &config.pattern;
     println!("cargo:rustc-env=ICND2069_PATTERN={pattern_kind}");
+    println!("cargo:rustc-env=ICND2069_PATTERN_RSHIFT={}", config.pattern_rshift);
     println!("cargo:rustc-env=ICND2069_COLOR={}", config.color);
     println!("cargo:rustc-env=ICND2069_GRAY_MODE=static");
     println!("cargo:rustc-env=ICND2069_CONTINUOUS_LATCH={}", u8::from(continuous_latch));

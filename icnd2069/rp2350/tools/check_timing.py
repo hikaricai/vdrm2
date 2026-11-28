@@ -64,6 +64,13 @@ with tempfile.TemporaryDirectory(prefix="icnd2069-timing-check-") as temp:
                      gray_word_gap=8, gray_row_gap=1, row_period=81, frame_tail=430)
     current = config | {"timing": config.get("timing", reference)}
     check(current)
+    unshifted = {k: v for k, v in current.items() if k not in ("pattern_rshift", "pattern_rshit")}
+    for pattern, shift in (("diagonal", 1), ("diagonal_rev", 1), ("col_29", 31)):
+        shifted = unshifted | {"board": "direct", "chains": 2, "pattern": pattern,
+                               "pattern_rshift": shift, "repeat_latch": {"repeat_latch_gap": 1}}
+        check(shifted)
+        shifted.pop("repeat_latch")
+        check(shifted)
     check(current | {"repeat_latch": {"repeat_latch_gap": 1},
                      "timing": reference | {"gray_start": 30}})
     check(current | {"row_on_cfg": True, "pattern": "diagonal_rev"})
@@ -120,7 +127,7 @@ fn main() {{
 }}
 '''
     for board in ("hdl", "dev", "direct"):
-        legacy = {k: v for k, v in current.items() if k not in ("timing", "regs", "regs_high_level", "repeat_latch")}
+        legacy = {k: v for k, v in unshifted.items() if k not in ("timing", "regs", "regs_high_level", "repeat_latch")}
         legacy.update(lines=54, scan_repeats=1)
         env = build_env(legacy | {"board": board, "pattern": "diagonal_rev"})
         # Older protocol.rs parses this env var as a number even without timing.

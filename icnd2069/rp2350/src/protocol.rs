@@ -317,12 +317,19 @@ pub const REVERSE_DIAGONAL: bool = match option_env!("ICND2069_PATTERN") {
     Some(value) => matches!(value.as_bytes(), b"diagonal_rev"),
     None => false,
 };
+const PATTERN_RSHIFT: usize = match option_env!("ICND2069_PATTERN_RSHIFT") {
+    Some(value) => unsigned_setting(value) as usize % TOTAL_CHANNELS,
+    None => 0,
+};
+const fn shift_column(column: usize) -> usize {
+    (column + PATTERN_RSHIFT) % TOTAL_CHANNELS
+}
 const fn diagonal_pixel(row: usize, reverse: bool) -> usize {
     let column = row % TOTAL_CHANNELS;
-    if reverse { TOTAL_CHANNELS - 1 - column } else { column }
+    shift_column(if reverse { TOTAL_CHANNELS - 1 - column } else { column })
 }
 pub const fn latch_pixel(row: usize) -> usize {
-    if DIAGONAL_LATCH { diagonal_pixel(row, REVERSE_DIAGONAL) } else { TARGET_CHANNEL }
+    if DIAGONAL_LATCH { diagonal_pixel(row, REVERSE_DIAGONAL) } else { shift_column(TARGET_CHANNEL) }
 }
 pub const fn latch_target(row: usize) -> usize {
     latch_pixel(row) % LED_CHANNELS
@@ -1095,7 +1102,7 @@ pub fn pattern_frame_range(pattern: Pattern, gray: [u16; 2]) -> Frame {
                     (ROWS - 1 - row, ROWS - 1)
                 }
                 Pattern::Column(column) => {
-                    if out != column {
+                    if out != shift_column(column) {
                         continue;
                     }
                     (ROWS - 1 - row, ROWS - 1)
