@@ -276,6 +276,73 @@ fn default_bk_high() -> u32 {
     8
 }
 
+fn report_line_timing(config: &Config, live_regs: &[u32], scan: u64, count: u64) {
+    let period = scan / count;
+    let longest = scan.div_ceil(count);
+    let ns = |clocks: u64| clocks as f64 * 1000.0 / config.dclk_mhz;
+    let span = |lo, hi| if lo == hi {
+        format!("{lo} DCLK ({:.1} ns)", ns(lo))
+    } else {
+        format!("{lo}..{hi} DCLK ({:.1}..{:.1} ns)", ns(lo), ns(hi))
+    };
+    // overlay_scan starts the next row window 8 clocks before its ROW edge.
+    let first_high = 12.min(period.saturating_sub(8));
+    let following = if count > 1 {
+        let shortest_following = (scan - period) / (count - 1);
+        format!("，后续 {}", span(4.min(shortest_following.saturating_sub(8)),
+                                 4.min(longest.saturating_sub(8))))
+    } else { String::new() };
+    println!("cargo:warning=[行时序] 普通帧固件 ROW：DCLK {} MHz，{} 个脉冲，帧内周期 {}，高电平首脉冲 {}{}",
+        config.dclk_mhz, count, span(period, longest), span(first_high, first_high), following);
+    if let Some(t) = &config.timing {
+        println!("cargo:warning=[行时序] 首个 ROW 上升沿在 VSYNC 上升沿后 {}",
+            span(t.row_start.into(), t.row_start.into()));
+    }
+
+    if config.regs.is_none() {
+        println!("cargo:warning=[行时序] 旧式无 regs 配置：未估算 ICND A～D");
+        return;
+    }
+    let n = config.regs_high_level.as_ref().and_then(|r| r.gclk.as_ref())
+        .map(|g| g.trim().trim_end_matches(')').rsplit_once('*').unwrap().1.trim().parse::<u64>().unwrap());
+    println!("cargo:warning=[行时序] ICND 手册估算（DCLK）：A 首行补偿 / B 显示 / C 消影前等待 / D 消影；余量 = 最短 ROW 周期 − 合计，手册要求 ≥ 2");
+    let mut required_period = Some(0);
+    for (channel, color) in ["R", "G", "B"].into_iter().enumerate() {
+        let reg = |addr: u8, mask: u8| {
+            let word = live_regs[usize::from(addr - 2)].to_be_bytes();
+            u64::from(word[channel + 1] & mask)
+        };
+        let m = reg(0x04, 0x1f);
+        let p = reg(0x05, 0x1f);
+        let n_code = reg(0x06, 0x03);
+        let k = reg(0x07, 0xff);
+        let Some(n_value) = n.or((n_code == 1).then_some(1))
+            .filter(|_| m != 0 && p != 0 && k != 0 && k == reg(0x08, 0xff))
+        else {
+            println!("cargo:warning=[行时序] {color}：PLL 的 M/P/N 或 07h/08h 显示宽度无法按手册公式估算");
+            required_period = None;
+            continue;
+        };
+        // Keep each duration as a numerator over P until the final display.
+        let mn = m * n_value;
+        let a = 2 * reg(0x0e, 0x1f) * mn;
+        let b = 4 * k * mn + p;
+        let c = 2 * reg(0x0f, 0x0f) * mn;
+        let d = 2 * reg(0x0d, 0x1f) * mn;
+        let total = a + b + c + d;
+        let ticks = |numerator| numerator as f64 / p as f64;
+        let minimum = total.div_ceil(p) + 2;
+        required_period = required_period.map(|prev: u64| prev.max(minimum));
+        let result = if period < minimum { "（不足 2）" } else { "" };
+        let assumption = if n.is_none() { "，假定 N=1" } else { "" };
+        println!("cargo:warning=[行时序] {color}：A={:.2}  B={:.2}  C={:.2}  D={:.2}  合计={:.2}  余量={:.2}{result}  [GCLK/DCLK={p}/({m}×{n_value}){assumption}]",
+            ticks(a), ticks(b), ticks(c), ticks(d), ticks(total), period as f64 - ticks(total));
+    }
+    if let Some(minimum) = required_period {
+        println!("cargo:warning=[行时序] 三色均保留至少 2 DCLK，按手册估算最短行周期需 {minimum} DCLK");
+    }
+}
+
 fn main() {
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     fs::write(out.join("memory.x"), include_bytes!("memory.x")).unwrap();
@@ -490,9 +557,9 @@ fn main() {
     let gray = match config.gray {
         Gray::Uniform(value) => [value; 2],
         Gray::Range(range) => range,
-        Gray::Text(text) => match text.split_once(',') {
+        Gray::Text(ref text) => match text.split_once(',') {
             Some((start, end)) => [parse_gray_word(start), parse_gray_word(end)],
-            None => [parse_gray_word(&text); 2],
+            None => [parse_gray_word(text); 2],
         },
     };
     let (continuous_latch, latch_gap) = match config.repeat_latch {
@@ -511,23 +578,25 @@ fn main() {
     let payload = if continuous_latch {
         rows * (transfer + 16 + 15 * (u64::from(latch_gap) + 1))
     } else { rows * 16 * transfer + rows - 1 };
-    let period = if !config.keep_scan_time {
-        config.timing.as_ref().map_or(60, |t| u64::from(t.row_period))
+    let scan = if !config.keep_scan_time {
+        count * config.timing.as_ref().map_or(60, |t| u64::from(t.row_period))
     } else if let Some(t) = &config.timing {
         let data = if continuous_latch { payload } else {
             rows * 16 * transfer + (rows * 16 - 1) * u64::from(t.gray_word_gap)
                 + (rows - 1) * u64::from(t.gray_row_gap)
         };
-        (u64::from(t.gray_start) + data).saturating_sub(u64::from(t.row_start)) / count
+        (u64::from(t.gray_start) + data).saturating_sub(u64::from(t.row_start))
     } else {
         // DATA_START is odd; CONFIG_END rounds it up, FIRST_ROW is +16.
         let data_prefix = if continuous_latch { transfer } else { 0 };
-        ((payload + data_prefix) & !1).saturating_sub(16) / count
+        ((payload + data_prefix) & !1).saturating_sub(16)
     };
+    let period = scan / count;
     assert!((1..=period).contains(&u64::from(config.rt5990_bk_high)),
         "config.json: rt5990_bk_high must be 1..={period} DCLK");
     assert!(u64::from(config.rt5990_shift.unsigned_abs()) < period,
         "config.json: absolute rt5990_shift must be less than {period} DCLK");
+    report_line_timing(&config, &live_regs, scan, count);
 
     // Internal compiler inputs for protocol.rs and host waveform tools.
     // Always emit every value, so old shell exports cannot override JSON.

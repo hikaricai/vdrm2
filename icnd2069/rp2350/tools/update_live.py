@@ -39,9 +39,12 @@ def main():
 
     with tempfile.TemporaryDirectory(prefix="icnd2069-live-") as tmp:
         tmp = Path(tmp)
-        run(str(builder.resolve()), env=os.environ | {
+        output = run(str(builder.resolve()), env=os.environ | {
             "ICND2069_CONFIG_PATH": str(args.config.resolve()), "OUT_DIR": str(tmp),
         })
+        for line in output.splitlines():
+            if line.startswith("cargo:warning=[行时序]"):
+                print(line.removeprefix("cargo:warning="), flush=True)
         requested = json.loads((tmp / "live_config.json").read_text())
         original = json.loads(baked.read_text())
         if requested.get("abi") != 5 or original.get("abi") != 5 or len(requested["words"]) != 54:

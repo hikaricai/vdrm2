@@ -73,6 +73,12 @@ HDL 驱动使用 **PIO0/SM0，SM1 输出独立时钟副本**；dev/direct 只使
 
 日常调试直接改文件顶部的变量；下表中的 `regs` 和 `regs_high_level` 是 `python3 config.py` 生成的内部字段。原始字节在 `BASE_REGS`，消影与耦合参数只覆盖相应位。
 
+手册 A～D 对应 `first_line_time`、`pwm_width`、`ghost_start`、`ghost_time`，只修改 ICND 寄存器。`python3 config.py --line-timing` 只估算芯片内部 A～D 时长。手册的 E 和换行相位图仅供参考；本板外部 ROW 周期和 RT5990 波形仍直接用 `timing`、`line_shit`、`rt5990_shift` 和 `rt5990_bk_high` 配置。
+
+`./build.sh` 和 `./update.sh`（含 `--check`）会打印行时序对照：按本次配置的寄存器分别估算 RGB 的 A～D 和合计，再用最短的帧内 ROW 周期减去合计，标出余量不足 2 DCLK 的颜色。同时打印普通帧的 ROW 周期、首个和后续脉宽，以及首个 ROW 相对 VSYNC 的位置（有 `timing` 时）。这些是固件波形设定值，无需连接示波器；报告不会修改行周期或寄存器。
+
+第 16～17 页的首行补偿、电流增益、节能与开路检测寄存器也有命名参数。其中 18h/19h 按位段填写，16h 按原始字节填写；开路检测与 SDO 读回仍是手册给出的操作流程，不会因设置一个字节而自动执行。Gamma DLL 是上位机生成查找表的工具，其输入参数不是 ICND 寄存器。
+
 当前采用 `regs` 直接配置，按现有硬件保留 **54 扫、2 颗×15 通道、OUT15 写零、配置发送 4 份**。`02h=35h` 为板型适配，其余 44 项来自 [261024 抓包寄存器表](../../dsview/icnd2069/ICND2069-抓包寄存器汇总.md)，包括 `03h=3Fh`（64 组）及八项 RGB 差异。扫描数量随 02h/03h 同步调整，当前每普通帧 3456 个 ROW。`_lines`、`_scan_repeats` 等前缀下划线字段只是备忘，不生效。
 
 `regs` 必须列出全部 45 个常规地址。`"0x1C": "0x72,0x76,0x64"` 表示 R/G/B 分别设置，`"0x07": "0x20"` 表示 RGB 共用；`_...` 可作说明。00/01 是访问控制，由协议自动发送 AA 解锁、55 锁回，不作为固定配置开放。启用 `regs` 时，`lines`、`scan_repeats`、`gclk_mhz`、`pwm_width`、`keep_scan_time` 不能同时存在，避免隐式覆盖；移除 `regs` 后仍兼容旧模式。
