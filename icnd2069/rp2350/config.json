@@ -96,7 +96,7 @@
     "_pattern": "diagonal还有有列拖影 在30m还会空点 diagonal_revh会好很多",
     "pattern": "point_0_0",
     "pattern_rshift": 0,
-    "line_shit": 0,
+    "line_shit": -53,
     "_line_rshit_doc": "仅移动RT5990 DIN/LCK/BK：正数延后、负数提前，ICND2069 ROW/VSYNC/灰度时刻不变。范围-(lines-1)..lines-1，0或省略不移位；line_shit、line_rshit、line_rshift三种拼写等价，只填一种。负数提前到帧首之前的脉冲放到上一帧尾部，配置帧尾也补齐首帧预扫描；预扫描期间消隐。支持update.sh热更新及正负值回读。",
     "_cfg_dclk_mhz": "20m下亮度很高 30m亮度不行 12.5m下几乎没有任何画面异常",
     "cfg_dclk_mhz":20,

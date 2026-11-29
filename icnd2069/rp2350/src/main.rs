@@ -68,7 +68,7 @@ async fn main(_spawner: Spawner) {
         &mut configuration[..protocol::CONFIG_LAYOUT.stored()],
         &mut normal[..protocol::NORMAL_LAYOUT.stored()],
         &protocol::pattern_frame_range(PATTERN, GRAY_RANGE));
-    rtt_target::rprintln!("ICND2069 board={}: PIO SM0 + DMA0/1, SM1 clock copy={}; continuous idle-zero clocks",
+    rtt_target::rprintln!("ICND2069 board={}: PIO SM0 + DMA0/1, SM1 clock copy={}; continuous blanked-idle clocks",
         protocol::BOARD, protocol::HDL_BOARD);
     rtt_target::rprintln!("chains={}, cfg_chains={}, lines={}, scan_repeats={}, row_on_cfg={}",
         protocol::CHAIN_COPIES, protocol::CFG_CHAIN_COPIES, protocol::ROWS,
@@ -82,7 +82,7 @@ async fn main(_spawner: Spawner) {
         protocol::PIO_CLKDIV_INT << 8, protocol::CFG_CLKDIV_BITS);
     rtt_target::rprintln!("pattern={}, color={}, gray={:?}, config_interval={}",
         PATTERN_NAME, protocol::COLOR, GRAY_RANGE, protocol::CONFIG_INTERVAL);
-    rtt_target::rprintln!("normal={} data clocks, ROW={} pulses at {} minimum clocks/row; idle-zero clocks between frames",
+    rtt_target::rprintln!("normal={} data clocks, ROW={} pulses at {} minimum clocks/row; blanked-idle clocks between frames",
         protocol::NORMAL_FRAME_DCLKS, protocol::ROWS * protocol::SCAN_REPEATS,
         protocol::NORMAL_SCAN_DCLKS / (protocol::ROWS * protocol::SCAN_REPEATS));
     if protocol::TIMING_ENABLED {

@@ -61,7 +61,7 @@ DCLK、配置 DCLK、板型、锁存方式和颜色仍在编译时决定。`02h[
 
 复用核验：`python3 tools/check_chain_width.py --boards-only` 检查三板及当前配置；`python3 tools/check_dclk.py` 检查当前板型 PIO；`python3 tools/check_cpld.py` 仅检查 HDL 的 CPLD，当前选 dev/direct 时运行固定 HDL 回归案例。
 
-HDL 驱动使用 **PIO0/SM0，SM1 输出独立时钟副本**；dev/direct 只使用 SM0。启动时生成波形和 DMA 描述符，DMA0 送数据到 PIO，DMA1 在每段结束时装载下一段。LE、SIN、ROW 和 RT5990 引脚来自同一个 GPIO 数据字，SM0 用 side-set 输出 DCLK；HDL 的 SM1 同步输出 GP17 DCLK2，独立接到 CPLD。频率及驱动强度均不变时不停 PIO，FIFO 空时补零并保持时钟；切换分频或驱动强度时停用当前板型占用的状态机。配置帧仍分为慢速配置部分和高速灰度部分。
+HDL 驱动使用 **PIO0/SM0，SM1 输出独立时钟副本**；dev/direct 只使用 SM0。启动时生成波形和 DMA 描述符，DMA0 送数据到 PIO，DMA1 在每段结束时装载下一段。LE、SIN、ROW 和 RT5990 引脚来自同一个 GPIO 数据字，SM0 用 side-set 输出 DCLK；HDL 的 SM1 同步输出 GP17 DCLK2，独立接到 CPLD。频率及驱动强度均不变时不停 PIO，FIFO 空时保持消隐和时钟；切换分频或驱动强度时停用当前板型占用的状态机。配置帧仍分为慢速配置部分和高速灰度部分。
 
 启动及周期配置帧依次执行 RT5990 清空、`EN_OP(11)`、PRE_ACT、49 条带额外清零的 WR_CFG 和灰度 DATA_LATCH。每条 WR_CFG 的配置数据前均发送 `cfg_pre_clr_chains×16` 个额外零。RT5990 清空时 DIN=0，LCK 高/低各 2 DCLK，BK 保持消隐；HDL 清空 160 位、共 644 DCLK，dev 清空 16 位、共 68 DCLK。清空长度按板型选择，独立于 `lines`、`chains`、`cfg_pre_clr_chains` 和 `cfg_chains`。`row_on_cfg=false`（默认）时，上一帧写完后进入配置帧，不发 VSYNC，整帧 ROW 保持低；下一普通帧才恢复 VSYNC 和扫描。true 时配置帧保留 VSYNC 和配置完成后的扫描。没有发送 `DIS_OP(12)`；板上表现待实测。
 
@@ -190,9 +190,9 @@ regs 模式的行数为 `(02h & 3Fh)+1`、组数为 `(03h & 7Fh)+1`；旧模式�
 
 `cfg_dclk_mhz` 用于配置帧的前缀、RT5990 清空及寄存器配置段（EN_OP、PRE_ACT、解锁、寄存器写入、锁定及对齐时钟）。配置块完成后停 PIO，切回 `dclk_mhz` 发送灰度。普通帧全部使用 `dclk_mhz`。ICND2069 的 M/P 配置仍按正常数据阶段的 `dclk_mhz` 与 `gclk_mhz` 计算。
 
-固定 PIO 程序在启动时执行一次 `SET X,0`，随后只循环
-`PULL NOBLOCK、OUT PINS、NOP` 三条指令。FIFO 空时 PULL 取 X=0，
-保持 SIN/SEL/LE/ROW 低，DCLK 继续运行；OUT 在下降沿更新管脚，
+固定 PIO 程序在启动时初始化 X 为 BK 消隐字，随后只循环
+`PULL NOBLOCK、OUT PINS、NOP` 三条指令。FIFO 空时 PULL 取 X，
+保持 BK 消隐、SIN/SEL/LE/ROW/DIN/LCK 低，DCLK 继续运行；OUT 在下降沿更新管脚，
 下一上升沿位于相邻两次 OUT 更新的正中间。4/6 周期程序均保持高低各半。
 DATA、SEL、LAT、ROW 共用这一相位；GP17 时钟副本同步跟随。
 30 MHz 下源端名义建立/保持时间均为 16.67 ns，配置 10 MHz 下均为 50 ns。
@@ -230,11 +230,12 @@ DATA、SEL、LAT、ROW 共用这一相位；GP17 时钟副本同步跟随。
 
 绝对频率仍受晶振和 PLL 影响。频率及驱动强度均相同的发送只等 DMA 写入完成，
 不排空 FIFO、不停 PIO、不重置分频；下一帧继续使用同一 DMA。
-CPU 尚未提交下一帧时，PIO 输出零字补齐空闲时间，CLK 不会断开。
+CPU 尚未提交下一帧时，PIO 保持 BK 消隐，其他数据/控制位输出零，CLK 不会断开。
+这样负行移位的帧尾预扫描与下一帧之间不会出现 BK 短暂拉低的凹口。
 实际切换分频或 GPIO 驱动强度时等待 FIFO 清空，在 PARK 尾部停状态机并强制 DCLK 低，
 跳回一次性初始化入口、更新驱动强度及分频、预填 FIFO 后恢复。
 不再依赖阻塞 PULL 的 TXSTALL 标志判断发送完成。
-普通帧仍含相同数量的数据字，但帧间可能多出零时钟，
+普通帧仍含相同数量的数据字，但帧间可能多出消隐空闲时钟，
 理论 FPS 不计这段软件空闲时间，实测 FPS 会计入。
 
 2026-11-07 全档位核验：15 个 JSON 档位全部通过主机 PLL/PIO 精确比例、分频小数部分为零及 RGB/灰度/ROW 波形检查；31/32/33/34 MHz 和当前 30 MHz 的 RP2350 release 构建通过。本轮未烧录，TXSTALL 检测和实际边沿均待上板验证。

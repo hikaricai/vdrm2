@@ -230,6 +230,11 @@ impl Driver {
             threshold: protocol::PIO_OUT_COUNT,
             direction: pio::ShiftDirection::Right,
         };
+        cfg.shift_in = ShiftConfig {
+            auto_fill: false,
+            threshold: 32,
+            direction: pio::ShiftDirection::Left,
+        };
         let mut pin_cfg = cfg.get_pins();
         pin_cfg.out_base = 0;
         pin_cfg.out_count = protocol::PIO_OUT_COUNT;
@@ -245,6 +250,7 @@ impl Driver {
             let mut clock_cfg = pio::Config::default();
             clock_cfg.use_program(&loaded, &[dclk2]);
             clock_cfg.clock_divider = cfg.clock_divider;
+            clock_cfg.shift_in = cfg.shift_in;
             clock_sm.set_config(&clock_cfg);
             clock_sm.set_pins(Level::Low, &[dclk2]);
             clock_sm.set_pin_dirs(pio::Direction::Out, &[dclk2]);
@@ -317,7 +323,7 @@ impl Driver {
             self.sm.restart();
             #[cfg(icnd2069_hdl)]
             self.clock_sm.restart();
-            // JMP to the one-time SET X,0, with side-set LOW. Forced
+            // JMP to the one-time blanked-idle initialization, with side-set LOW. Forced
             // instructions execute while disabled, parking DCLK before
             // changing pads/divider; startup reinitializes the idle word.
             unsafe { self.sm.exec_instr(self.program_origin as u16); }

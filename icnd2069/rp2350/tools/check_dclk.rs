@@ -23,17 +23,35 @@ fn commands(words: &[u32]) -> Vec<usize> {
 
 fn main() {
     let program = dclk_program::fixed_rate(PIO_CYCLES_PER_DCLK);
-    assert_eq!(program.code.len(), 4);
-    assert_eq!(program.code[0], 0xe020, "initialize idle X=0 with DCLK LOW");
-    assert_eq!(program.wrap.target, 1);
-    assert_eq!(program.wrap.source, 3);
+    assert_eq!(program.code.len(), 7);
+    let idle = if !DISABLE_RT5990 && BK_ACTIVE_HIGH { BK } else { 0 };
+    assert_eq!(program.code[0], 0xe020 | u16::from(idle != 0));
+    assert_eq!(program.code[1], 0xa0c1, "MOV ISR,X");
+    assert_eq!(program.code[2], 0x4060 | BK.trailing_zeros() as u16, "IN NULL,BK bit");
+    assert_eq!(program.code[3], 0xa026, "MOV X,ISR");
+    assert_eq!(program.wrap.target, 4);
+    assert_eq!(program.wrap.source, 6);
+    // Execute the initialization and FIFO-empty fallback. Check arbitrary
+    // frame-gap lengths, including the 30/31-DCLK notch from the DSL capture.
+    let x = u32::from(program.code[0] & 31);
+    let isr = x << (program.code[2] & 31);
+    let x = isr;
+    assert_eq!(x, idle);
+    for gap in [1, 30, 31, 1000] {
+        for _ in 0..gap {
+            let osr = x; // PULL NOBLOCK with empty FIFO
+            let pins = osr & ((1 << PIO_OUT_COUNT) - 1);
+            assert_eq!(pins & BK, idle);
+            assert_eq!(pins & (DIN | LCK | LE | ROW | SIN), 0);
+        }
+    }
     let half = PIO_CYCLES_PER_DCLK / 2;
-    let pull = program.code[1];
-    let out = program.code[2];
-    let low = program.code[3];
+    let pull = program.code[4];
+    let out = program.code[5];
+    let low = program.code[6];
     assert_eq!(pull >> 13, 4); // PULL
     assert_ne!(pull & 0x80, 0);
-    assert_eq!(pull & 0x20, 0, "empty FIFO must copy X=0 without stopping DCLK");
+    assert_eq!(pull & 0x20, 0, "empty FIFO must copy blanked X without stopping DCLK");
     assert_eq!(pull & 0x1000, 0x1000, "PULL holds DCLK high for half a period");
     assert_eq!(((pull >> 8) & 15) + 1, half as u16);
     assert_eq!(out >> 13, 3);
@@ -45,7 +63,7 @@ fn main() {
     // Derive the sample window from the emitted instruction delays.
     let instruction_cycles = |word: u16| u32::from((word >> 8) & 15) + 1;
     let data_phase = instruction_cycles(pull);
-    let period = program.code[1..].iter().map(|&word| instruction_cycles(word)).sum::<u32>();
+    let period = program.code[4..].iter().map(|&word| instruction_cycles(word)).sum::<u32>();
     assert_eq!(period, PIO_CYCLES_PER_DCLK);
     assert_eq!(data_phase * 2, period, "rising edge must center each DATA/LAT word");
     for (hz, divider) in [
@@ -63,7 +81,10 @@ fn main() {
             data_phase * 2 == period,
         );
     }
-    let image = pattern_frame_range(Pattern::Diagonal, [0, 255]);
+    let pattern = if let Some(row) = POINT_ROW { Pattern::Point(TARGET_CHANNEL, row) }
+        else if COLUMN_PATTERN { Pattern::Column(TARGET_CHANNEL) }
+        else if REVERSE_DIAGONAL { Pattern::DiagonalReverse } else { Pattern::Diagonal };
+    let image = pattern_frame_range(pattern, [0, 255]);
     let mut full = vec![0; FRAME_WORDS];
     encode_frame(&mut full, &image);
     let connected = if DIRECT_BOARD {
@@ -98,7 +119,8 @@ fn main() {
     assert_eq!(normal_commands.iter().filter(|&&n| n == 3).count(), 1);
     assert_eq!(normal_commands.iter().filter(|&&n| n == 1).count(), ROWS * CHANNELS);
     assert!(!normal_commands.iter().any(|&n| n == 5 || n == 14));
-    assert_eq!(normal_commands.iter().filter(|&&n| n == 11).count(), usize::from(TIMING_ENABLED));
+    assert_eq!(normal_commands.iter().filter(|&&n| n == 11).count(),
+        usize::from(TIMING_ENABLED && TIMING_EN_START.is_some()));
     if !ROW_ON_CFG {
         full[CPLD_SELECT_DCLKS..COMMON_PREFIX_WORDS].fill(PARK);
         full.iter_mut().for_each(|w| *w &= !ROW);
@@ -117,5 +139,5 @@ fn main() {
     assert_eq!(cfg_commands.iter().filter(|&&n| n == 3).count(), usize::from(ROW_ON_CFG));
     assert_eq!(full[CONFIG_END_WORDS - 1] & (ROW | LE), 0);
     assert_eq!(full[FRAME_WORDS - 1] & (ROW | LE), 0);
-    println!("PASS single PIO: idle-zero continuous clocks, SET outside 3-instruction wrap, divider changes, combined ROW/LE, 49 config writes; DCLK={}, cfg={}", DCLK_HZ, CFG_DCLK_HZ);
+    println!("PASS single PIO: blanked idle continuous clocks, initialization outside 3-instruction wrap, divider changes, combined ROW/LE, 49 config writes; DCLK={}, cfg={}", DCLK_HZ, CFG_DCLK_HZ);
 }
