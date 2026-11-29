@@ -35,6 +35,10 @@ struct Config {
     disable_rt5990: bool,
     #[serde(default, alias = "line_rshit", alias = "line_shit")]
     line_rshift: i32,
+    #[serde(default = "default_bk_high")]
+    rt5990_bk_high: u32,
+    #[serde(default)]
+    rt5990_shift: i32,
     dclk_mhz: f64,
     #[serde(default)]
     cfg_dclk_mhz: Option<f64>,
@@ -268,6 +272,9 @@ fn default_latch_gap() -> u8 {
 fn default_pwm_width() -> u8 {
     16
 }
+fn default_bk_high() -> u32 {
+    8
+}
 
 fn main() {
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
@@ -289,7 +296,8 @@ fn main() {
     }
     strip_notes(&mut fixed);
     for key in ["pattern", "pattern_rshift", "pattern_rshit", "gray", "regs", "regs_high_level",
-                "line_rshit", "line_rshift", "line_shit"] {
+                "line_rshit", "line_rshift", "line_shit", "disable_rt5990",
+                "rt5990_bk_high", "rt5990_shift"] {
         fixed.as_object_mut().unwrap().remove(key);
     }
     let mut config: Config = serde_json::from_str(&json).expect("invalid config.json");
@@ -486,6 +494,31 @@ fn main() {
         }
         None => (false, 1),
     };
+    // Same fixed live gray reservation used by protocol::NORMAL_SCAN_DCLKS.
+    // In kept-time mode this window, rather than row_period, bounds RT timing.
+    let rows = u64::from(config.lines);
+    let count = rows * u64::from(config.scan_repeats);
+    let transfer = 16 * u64::from(config.chains);
+    let payload = if continuous_latch {
+        rows * (transfer + 16 + 15 * (u64::from(latch_gap) + 1))
+    } else { rows * 16 * transfer + rows - 1 };
+    let period = if !config.keep_scan_time {
+        config.timing.as_ref().map_or(60, |t| u64::from(t.row_period))
+    } else if let Some(t) = &config.timing {
+        let data = if continuous_latch { payload } else {
+            rows * 16 * transfer + (rows * 16 - 1) * u64::from(t.gray_word_gap)
+                + (rows - 1) * u64::from(t.gray_row_gap)
+        };
+        (u64::from(t.gray_start) + data).saturating_sub(u64::from(t.row_start)) / count
+    } else {
+        // DATA_START is odd; CONFIG_END rounds it up, FIRST_ROW is +16.
+        let data_prefix = if continuous_latch { transfer } else { 0 };
+        ((payload + data_prefix) & !1).saturating_sub(16) / count
+    };
+    assert!((1..=period).contains(&u64::from(config.rt5990_bk_high)),
+        "config.json: rt5990_bk_high must be 1..={period} DCLK");
+    assert!(u64::from(config.rt5990_shift.unsigned_abs()) < period,
+        "config.json: absolute rt5990_shift must be less than {period} DCLK");
 
     // Internal compiler inputs for protocol.rs and host waveform tools.
     // Always emit every value, so old shell exports cannot override JSON.
@@ -502,6 +535,8 @@ fn main() {
     println!("cargo:rustc-env=ICND2069_ROW_ON_CFG={}", u8::from(config.row_on_cfg));
     println!("cargo:rustc-env=ICND2069_DISABLE_RT5990={}", u8::from(config.disable_rt5990));
     println!("cargo:rustc-env=ICND2069_LINE_RSHIFT={}", config.line_rshift);
+    println!("cargo:rustc-env=ICND2069_RT5990_BK_HIGH={}", config.rt5990_bk_high);
+    println!("cargo:rustc-env=ICND2069_RT5990_SHIFT={}", config.rt5990_shift);
     println!("cargo:rustc-env=ICND2069_DCLK_MHZ={}", config.dclk_mhz);
     println!("cargo:rustc-env=ICND2069_CFG_DCLK_HZ={}", cfg_dclk_hz.round() as u32);
     println!("cargo:rustc-env=ICND2069_GCLK_HZ={gclk_hz}");
@@ -522,9 +557,10 @@ fn main() {
     };
     let words: Vec<u32> = [kind, target_channel as u32, target_row as u32, config.pattern_rshift,
         u32::from(gray[0]) | (u32::from(gray[1]) << 16)].into_iter().chain(live_regs)
-        .chain([config.line_rshift as u32]).collect();
+        .chain([config.line_rshift as u32, u32::from(config.disable_rt5990),
+            config.rt5990_bk_high, config.rt5990_shift as u32]).collect();
     fs::write(out.join("live_config.json"), serde_json::json!({
-        "abi": 4,
+        "abi": 5,
         "fixed": fixed,
         "id": [fixed_id as u32, (fixed_id >> 32) as u32],
         "words": words,

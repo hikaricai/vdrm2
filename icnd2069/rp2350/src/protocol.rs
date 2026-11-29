@@ -487,31 +487,74 @@ pub const LINE_RSHIFT: i32 = {
     assert!((rows.unsigned_abs() as usize) < ROWS, "absolute line shift must be less than scan lines");
     rows
 };
+#[cfg(not(target_os = "none"))]
 pub const fn rt5990_delay(scan_dclks: usize) -> i32 {
     rt5990_delay_rows(scan_dclks, LINE_RSHIFT)
 }
 pub const fn rt5990_delay_rows(scan_dclks: usize, rows: i32) -> i32 {
     assert!((rows.unsigned_abs() as usize) < ROWS);
     let clocks = (rows.unsigned_abs() as usize * scan_dclks / (GROUPS * ROWS)) as i32;
-    if DISABLE_RT5990 { 0 } else if rows < 0 { -clocks } else { clocks }
+    if rows < 0 { -clocks } else { clocks }
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct RtTiming {
+    pub rows: i32,
+    pub shift: i32,
+    pub bk_high: usize,
+}
+impl RtTiming {
+    pub const fn new(rows: i32) -> Self {
+        Self { rows, shift: RT5990_SHIFT, bk_high: RT5990_BK_HIGH }
+    }
+    pub const fn phase(self) -> i32 {
+        rt5990_delay_rows(NORMAL_SCAN_DCLKS, self.rows) + self.shift
+    }
+    pub const fn valid(self) -> bool {
+        (self.rows.unsigned_abs() as usize) < ROWS
+            && (self.shift.unsigned_abs() as usize) < NORMAL_MIN_PERIOD
+            && self.bk_high >= 1 && self.bk_high <= NORMAL_MIN_PERIOD
+    }
+}
+pub const NORMAL_MIN_PERIOD: usize = NORMAL_SCAN_DCLKS / (GROUPS * ROWS);
+pub const RT5990_BK_HIGH: usize = match option_env!("ICND2069_RT5990_BK_HIGH") {
+    Some(value) => unsigned_setting(value) as usize,
+    None => 8,
+};
+pub const RT5990_SHIFT: i32 = match option_env!("ICND2069_RT5990_SHIFT") {
+    Some(value) => {
+        let bytes = value.as_bytes();
+        let mut i = if bytes[0] == b'-' { 1 } else { 0 };
+        let mut n = 0;
+        while i < bytes.len() {
+            assert!(bytes[i] >= b'0' && bytes[i] <= b'9');
+            n = n * 10 + (bytes[i] - b'0') as i32;
+            i += 1;
+        }
+        if bytes[0] == b'-' { -n } else { n }
+    },
+    None => 0,
+};
+pub const RT_TIMING: RtTiming = {
+    let timing = RtTiming::new(LINE_RSHIFT);
+    assert!(timing.valid(), "RT5990 width/shift exceeds normal row period");
+    timing
+};
 const fn blank(on: bool) -> u32 {
-    // In disabled mode BK is held by SIO, including PIO idle gaps.
-    if !DISABLE_RT5990 && on == BK_ACTIVE_HIGH {
+    if on == BK_ACTIVE_HIGH {
         BK
     } else {
         0
     }
 }
 const fn select_bit(selected: bool) -> u32 {
-    if !DISABLE_RT5990 && selected == DIN_ONE_SELECTS {
+    if selected == DIN_ONE_SELECTS {
         DIN
     } else {
         0
     }
 }
-// BK is inactive outside each row pulse, preventing an over-wide first pulse.
-pub const PARK: u32 = blank(false) | select_bit(false);
+// Match PIO idle: no output-enable notch before the first row or in frame gaps.
+pub const PARK: u32 = blank(true) | select_bit(false);
 pub const VSYNC: usize = 3;
 pub const WR_CFG: usize = 5;
 pub const EN_OP: usize = 11;
@@ -729,14 +772,18 @@ pub const ROW_DCLKS: usize = {
 pub const SCAN_END: usize = FIRST_ROW + SCAN_DCLKS;
 // VSYNC waits for both streams. Retain a PARK tail for DMA bank completion
 // even when a long data transfer outlasts the scan.
+#[cfg(not(target_os = "none"))]
 pub const fn config_frame_dclks(line_shift: i32) -> usize {
+    config_frame_timed(RtTiming::new(line_shift))
+}
+const fn config_frame_timed(timing: RtTiming) -> usize {
     assert!(ROW_DCLKS >= 14);
-    let delay = rt5990_delay_rows(SCAN_DCLKS, line_shift);
+    let delay = rt5990_delay_rows(SCAN_DCLKS, timing.rows);
     let scan_end = SCAN_END + if delay > 0 { delay as usize } else { 0 };
     let end = if DATA_END + 16 > scan_end { DATA_END + 16 } else { scan_end };
     // A long ordinary row period can require more pre-scan clocks than the
     // configuration scan provides. Keep that pre-scan after register writes.
-    let preload_end = CONFIG_END_WORDS + rt5990_prefix(line_shift);
+    let preload_end = CONFIG_END_WORDS + rt5990_prefix(timing);
     (if preload_end > end { preload_end } else { end } + 1) & !1
 }
 #[cfg(not(target_os = "none"))]
@@ -809,9 +856,12 @@ pub const fn normal_row_start(index: usize) -> usize {
     NORMAL_FIRST_ROW + index * NORMAL_SCAN_DCLKS / (GROUPS * ROWS)
 }
 pub const fn normal_frame_dclks(line_shift: i32) -> usize {
+    normal_frame_timed(RtTiming::new(line_shift))
+}
+const fn normal_frame_timed(timing: RtTiming) -> usize {
     if TIMING_ENABLED {
         let last_width = if GROUPS * ROWS == 1 { 12 } else { 4 };
-        let delay = rt5990_delay_rows(NORMAL_SCAN_DCLKS, line_shift);
+        let delay = timing.phase();
         let scan_end = NORMAL_FIRST_ROW + NORMAL_SCAN_DCLKS
             + if delay > 0 { delay as usize } else { 0 };
         let tail_end = normal_row_start(GROUPS * ROWS - 1) + last_width
@@ -819,7 +869,12 @@ pub const fn normal_frame_dclks(line_shift: i32) -> usize {
         let end = if tail_end > scan_end { tail_end } else { scan_end };
         if NORMAL_SERIAL_END + 16 > end { NORMAL_SERIAL_END + 16 } else { end }
     } else {
-        config_frame_dclks(line_shift) - CONFIG_SKIP_DCLKS
+        // Legacy gray/ROW timing stays fixed; reserve any additional fine delay.
+        let base = config_frame_timed(timing) - CONFIG_SKIP_DCLKS;
+        let phase = timing.phase();
+        let end = NORMAL_FIRST_ROW + NORMAL_SCAN_DCLKS
+            + if phase > 0 { phase as usize } else { 0 };
+        if base > end { base } else { end }
     }
 }
 pub const NORMAL_FRAME_DCLKS: usize = normal_frame_dclks(LINE_RSHIFT);
@@ -880,61 +935,81 @@ impl FrameLayout {
     }
 }
 pub const fn config_layout(line_shift: i32) -> FrameLayout {
-    let total = config_frame_dclks(line_shift) + CFG_POST_CLR_DCLKS;
+    config_layout_timed(RtTiming::new(line_shift))
+}
+pub const fn config_layout_timed(timing: RtTiming) -> FrameLayout {
+    let total = config_frame_timed(timing) + CFG_POST_CLR_DCLKS;
     FrameLayout::new(total, DATA_END + CFG_POST_CLR_DCLKS,
-        FIRST_ROW + CFG_POST_CLR_DCLKS, SCAN_DCLKS, total - rt5990_prefix(line_shift))
+        FIRST_ROW + CFG_POST_CLR_DCLKS, SCAN_DCLKS, total - rt5990_prefix(timing))
 }
 pub const fn normal_layout(line_shift: i32) -> FrameLayout {
-    let total = normal_frame_dclks(line_shift);
-    let phase = rt5990_delay_rows(NORMAL_SCAN_DCLKS, line_shift);
+    normal_layout_timed(RtTiming::new(line_shift))
+}
+pub const fn normal_layout_timed(timing: RtTiming) -> FrameLayout {
+    let total = normal_frame_timed(timing);
+    let phase = timing.phase();
     let tail = if phase < 0 { NORMAL_FIRST_ROW + NORMAL_SCAN_DCLKS - 8 - (-phase) as usize }
         else { total };
-    FrameLayout::new(total, NORMAL_SERIAL_END, NORMAL_FIRST_ROW, NORMAL_SCAN_DCLKS, tail)
+    let first_sweep_end = NORMAL_FIRST_ROW - 8 + NORMAL_SCAN_DCLKS / GROUPS
+        + if phase > 0 { phase as usize } else { 0 };
+    let data_end = if NORMAL_SERIAL_END > first_sweep_end { NORMAL_SERIAL_END } else { first_sweep_end };
+    FrameLayout::new(total, data_end, NORMAL_FIRST_ROW, NORMAL_SCAN_DCLKS, tail)
 }
-const fn rt5990_prefix(line_shift: i32) -> usize {
-    let phase = rt5990_delay_rows(NORMAL_SCAN_DCLKS, line_shift);
+const fn rt5990_prefix(timing: RtTiming) -> usize {
+    let phase = timing.phase();
     if phase < 0 { ((-phase) as usize).saturating_sub(NORMAL_FIRST_ROW - 8) } else { 0 }
 }
 pub const CONFIG_LAYOUT: FrameLayout = config_layout(LINE_RSHIFT);
 pub const NORMAL_LAYOUT: FrameLayout = normal_layout(LINE_RSHIFT);
 /// Reserve only SRAM capacity; DMA transmits the current delay's actual length.
 pub const CONFIG_CAPACITY: usize = {
-    let positive = config_layout(ROWS as i32 - 1).stored();
-    let negative = config_layout(1 - ROWS as i32).stored();
+    let positive = config_layout_timed(RtTiming { rows: ROWS as i32 - 1,
+        shift: NORMAL_MIN_PERIOD as i32 - 1, bk_high: 8 }).stored();
+    let negative = config_layout_timed(RtTiming { rows: 1 - ROWS as i32,
+        shift: 1 - NORMAL_MIN_PERIOD as i32, bk_high: 8 }).stored();
     if positive > negative { positive } else { negative }
 };
 pub const NORMAL_CAPACITY: usize = {
-    let positive = normal_layout(ROWS as i32 - 1).stored();
-    let negative = normal_layout(1 - ROWS as i32).stored();
+    let positive = normal_layout_timed(RtTiming { rows: ROWS as i32 - 1,
+        shift: NORMAL_MIN_PERIOD as i32 - 1, bk_high: 8 }).stored();
+    let negative = normal_layout_timed(RtTiming { rows: 1 - ROWS as i32,
+        shift: 1 - NORMAL_MIN_PERIOD as i32, bk_high: 8 }).stored();
     if positive > negative { positive } else { negative }
 };
 
 
 pub fn prepare_stored_frames(configuration: &mut [u32], normal: &mut [u32], image: &Frame) {
-    prepare_stored(configuration, normal, image, None, REGISTERS, LINE_RSHIFT);
+    prepare_stored(configuration, normal, image, None, REGISTERS, RT_TIMING);
 }
 
+#[cfg(not(target_os = "none"))]
 pub fn prepare_live_frames(configuration: &mut [u32], normal: &mut [u32],
                            pattern: Pattern, gray: [u16; 2], shift: usize, registers: &RegisterTable,
                            line_shift: i32) {
+    prepare_timed_frames(configuration, normal, pattern, gray, shift, registers, RtTiming::new(line_shift));
+}
+pub fn prepare_timed_frames(configuration: &mut [u32], normal: &mut [u32],
+                           pattern: Pattern, gray: [u16; 2], shift: usize, registers: &RegisterTable,
+                           timing: RtTiming) {
+    assert!(timing.valid());
     let shift = shift % TOTAL_CHANNELS;
     let image = pattern_frame_shifted(pattern, gray, shift);
-    prepare_stored(configuration, normal, &image, Some((pattern, shift)), registers, line_shift);
+    prepare_stored(configuration, normal, &image, Some((pattern, shift)), registers, timing);
 }
 
 fn prepare_stored(configuration: &mut [u32], normal: &mut [u32], image: &Frame,
-                  selection: Option<(Pattern, usize)>, registers: &RegisterTable, line_shift: i32) {
-    let cfg_layout = config_layout(line_shift);
-    let display_layout = normal_layout(line_shift);
+                  selection: Option<(Pattern, usize)>, registers: &RegisterTable, timing: RtTiming) {
+    let cfg_layout = config_layout_timed(timing);
+    let display_layout = normal_layout_timed(timing);
     assert_eq!(configuration.len(), cfg_layout.stored());
     assert_eq!(normal.len(), display_layout.stored());
     if !TIMING_ENABLED {
-        prepare_frames_with(configuration, normal, image, selection, registers, line_shift);
+        prepare_frames_with(configuration, normal, image, selection, registers, timing);
         return;
     }
     {
         let mut wave = Waveform::stored(configuration, cfg_layout, true);
-        wave.line_shift = line_shift;
+        wave.timing = timing;
         wave.selection = selection;
         encode_wave(&mut wave, image, None, registers);
     }
@@ -946,18 +1021,18 @@ fn prepare_stored(configuration: &mut [u32], normal: &mut [u32], image: &Frame,
         for word in configuration.iter_mut() { *word &= !ROW; }
     }
     let mut wave = Waveform::stored(normal, display_layout, false);
-    wave.line_shift = line_shift;
+    wave.timing = timing;
     wave.selection = selection;
     encode_normal(&mut wave, image);
     select_cpld(&mut normal[..CPLD_SELECT_DCLKS], CPLD_ADDRESSES);
-    advance_rt5990(configuration, normal, cfg_layout, display_layout, line_shift);
+    advance_rt5990(configuration, normal, cfg_layout, display_layout, timing);
 }
 
 fn encode_normal(wave: &mut Waveform<'_>, image: &Frame) {
     wave.hold(PARK, NORMAL_DATA_START);
     encode_gray(wave, image, TIMING_GRAY_WORD_GAP, TIMING_GRAY_ROW_GAP);
     assert!(wave.clocks == NORMAL_DATA_END || LIVE_LAYOUT && wave.clocks < NORMAL_DATA_END);
-    wave.hold(PARK, normal_frame_dclks(wave.line_shift) - wave.clocks);
+    wave.hold(PARK, normal_frame_timed(wave.timing) - wave.clocks);
     // VSYNC, EN_OP and DATA_LATCH share LE. Requested overlaps merge on the pin.
     for t in SYNC_START..SYNC_START + VSYNC {
         *wave.word_mut(t) |= LE;
@@ -968,7 +1043,7 @@ fn encode_normal(wave: &mut Waveform<'_>, image: &Frame) {
             *wave.word_mut(t) |= LE;
         }
     }
-    overlay_scan(wave, NORMAL_FIRST_ROW, NORMAL_SCAN_DCLKS);
+    overlay_scan(wave, NORMAL_FIRST_ROW, NORMAL_SCAN_DCLKS, false);
 }
 #[cfg(not(target_os = "none"))]
 pub const HEAD_WORDS: usize = DATA_END;
@@ -984,25 +1059,27 @@ pub const VSYNC_FALL: usize = 16;
 /// configuration and gray data, with the fast zero flush between blocks.
 #[cfg(not(target_os = "none"))]
 pub fn prepare_frames(configuration: &mut [u32], normal: &mut [u32], image: &Frame) {
-    prepare_frames_with(configuration, normal, image, None, REGISTERS, LINE_RSHIFT);
+    prepare_frames_with(configuration, normal, image, None, REGISTERS, RT_TIMING);
 }
 fn prepare_frames_with(configuration: &mut [u32], normal: &mut [u32], image: &Frame,
-                       selection: Option<(Pattern, usize)>, registers: &RegisterTable, line_shift: i32) {
-    let frame_words = config_frame_dclks(line_shift);
+                       selection: Option<(Pattern, usize)>, registers: &RegisterTable, timing: RtTiming) {
+    let frame_words = config_frame_timed(timing);
     assert_eq!(configuration.len(), frame_words + CFG_POST_CLR_DCLKS);
-    assert_eq!(normal.len(), normal_frame_dclks(line_shift));
+    assert_eq!(normal.len(), normal_frame_timed(timing));
     let mut wave = Waveform::new(&mut configuration[..frame_words]);
-    wave.line_shift = line_shift;
+    wave.timing = timing;
     wave.selection = selection;
     encode_wave(&mut wave, image, None, registers);
     if TIMING_ENABLED {
         let mut wave = Waveform::new(normal);
-        wave.line_shift = line_shift;
+        wave.timing = timing;
         wave.selection = selection;
         encode_normal(&mut wave, image);
     } else {
         normal[..COMMON_PREFIX_WORDS].copy_from_slice(&configuration[..COMMON_PREFIX_WORDS]);
-        normal[COMMON_PREFIX_WORDS..].copy_from_slice(&configuration[CONFIG_END_WORDS..frame_words]);
+        let end = frame_words - CONFIG_SKIP_DCLKS;
+        normal[COMMON_PREFIX_WORDS..end].copy_from_slice(&configuration[CONFIG_END_WORDS..frame_words]);
+        normal[end..].fill(PARK);
     }
     select_cpld(&mut normal[..CPLD_SELECT_DCLKS], CPLD_ADDRESSES);
     configuration.copy_within(CONFIG_END_WORDS..frame_words,
@@ -1018,17 +1095,15 @@ fn prepare_frames_with(configuration: &mut [u32], normal: &mut [u32], image: &Fr
     }
     // This host/legacy path uses uncompressed buffers.
     let plain = |total| FrameLayout { total, start: total, period: 0, repeats: 0 };
-    advance_rt5990(configuration, normal, plain(configuration.len()), plain(normal.len()), line_shift);
+    advance_rt5990(configuration, normal, plain(configuration.len()), plain(normal.len()), timing);
 }
 
 /// Shift only RT5990 controls. The negative-time prefix belongs to the
 /// preceding frame's tail; copy that prefix into the configuration tail too
 /// so the first display after startup/reconfiguration is already aligned.
 fn advance_rt5990(configuration: &mut [u32], normal: &mut [u32],
-                  cfg: FrameLayout, display: FrameLayout, line_shift: i32) {
-    let phase = rt5990_delay_rows(NORMAL_SCAN_DCLKS, line_shift);
-    if phase >= 0 { return; }
-    let advance = (-phase) as usize;
+                  cfg: FrameLayout, display: FrameLayout, timing: RtTiming) {
+    let phase = timing.phase();
     let mask = BK | DIN | LCK;
     for word in normal.iter_mut() {
         *word = (*word & !mask) | blank(true);
@@ -1037,9 +1112,12 @@ fn advance_rt5990(configuration: &mut [u32], normal: &mut [u32],
     for i in 0..GROUPS * ROWS {
         let next = normal_row_start(i + 1);
         for t in start - 8..next - 8 {
-            let wrapped = t < advance;
-            let at = if wrapped { display.total - (advance - t) } else { t - advance };
-            let mut pins = blank(wrapped || at < NORMAL_FIRST_ROW || t < start);
+            let shifted = t as i32 + phase;
+            let wrapped = shifted < 0;
+            let at = if wrapped { (display.total as i32 + shifted) as usize } else { shifted as usize };
+            let active_start = (NORMAL_FIRST_ROW as i32 + timing.shift.min(0)).max(0) as usize;
+            let mut pins = blank(wrapped || phase < 0 && at < active_start
+                || t < start - 8 + timing.bk_high);
             pins |= select_bit(i % ROWS == 0 && t < start + 2);
             if (start - 4..start - 2).contains(&t) { pins |= LCK; }
             let word = &mut normal[display.index(at)];
@@ -1047,7 +1125,7 @@ fn advance_rt5990(configuration: &mut [u32], normal: &mut [u32],
         }
         start = next;
     }
-    let prefix = rt5990_prefix(line_shift);
+    let prefix = rt5990_prefix(timing);
     for i in 0..prefix {
         let pins = normal[display.index(display.total - prefix + i)] & mask;
         let word = &mut configuration[cfg.index(cfg.total - prefix + i)];
@@ -1121,21 +1199,21 @@ pub struct Waveform<'a> {
     layout: Option<FrameLayout>,
     config_shift: bool,
     selection: Option<(Pattern, usize)>,
-    line_shift: i32,
+    timing: RtTiming,
 }
 impl<'a> Waveform<'a> {
     pub fn new(words: &'a mut [u32]) -> Self {
         Self { words, tail: &mut [], clocks: 0, layout: None, config_shift: false,
-            selection: None, line_shift: LINE_RSHIFT }
+            selection: None, timing: RT_TIMING }
     }
     fn stored(words: &'a mut [u32], layout: FrameLayout, config_shift: bool) -> Self {
         Self { words, tail: &mut [], clocks: 0, layout: Some(layout), config_shift,
-            selection: None, line_shift: LINE_RSHIFT }
+            selection: None, timing: RT_TIMING }
     }
     #[cfg(not(target_os = "none"))]
     pub fn split(words: &'a mut [u32], tail: &'a mut [u32]) -> Self {
         Self { words, tail, clocks: 0, layout: None, config_shift: false,
-            selection: None, line_shift: LINE_RSHIFT }
+            selection: None, timing: RT_TIMING }
     }
     fn word_mut(&mut self, index: usize) -> &mut u32 {
         let index = if self.config_shift && index >= CONFIG_END_WORDS {
@@ -1345,7 +1423,7 @@ fn encode_wave(wave: &mut Waveform<'_>, frame: &Frame, rotating: Option<[u16; 3]
     let clear = blank(true) | select_bit(false);
     wave.hold(clear, 2);
     for _ in 0..RT5990_CLEAR_ROWS {
-        wave.hold(clear | if DISABLE_RT5990 { 0 } else { LCK }, 2);
+        wave.hold(clear | LCK, 2);
         wave.hold(clear, 2);
     }
     wave.hold(clear, 2);
@@ -1371,9 +1449,9 @@ fn encode_wave(wave: &mut Waveform<'_>, frame: &Frame, rotating: Option<[u16; 3]
         wave.hold(PARK, DATA_END - wave.clocks);
         assert_eq!(wave.clocks, DATA_END);
     }
-    let frame_words = config_frame_dclks(wave.line_shift);
+    let frame_words = config_frame_timed(wave.timing);
     wave.hold(PARK, frame_words - wave.clocks);
-    overlay_scan(wave, FIRST_ROW, SCAN_DCLKS);
+    overlay_scan(wave, FIRST_ROW, SCAN_DCLKS, true);
     frame_words
 }
 
@@ -1412,14 +1490,14 @@ fn encode_gray(wave: &mut Waveform<'_>, frame: &Frame, word_gap: usize, row_gap:
         }
     }
 }
-fn overlay_scan(wave: &mut Waveform<'_>, first_row: usize, scan_dclks: usize) {
+fn overlay_scan(wave: &mut Waveform<'_>, first_row: usize, scan_dclks: usize, controls: bool) {
     // Overlay independently running ROW on the serialized command/data bus.
     // GROUPS complete sweeps x ROWS rows; distribute fractional periods in DCLK.
     let mut start = first_row;
-    let phase = rt5990_delay_rows(scan_dclks, wave.line_shift);
+    let phase = rt5990_delay_rows(scan_dclks, wave.timing.rows);
     let delay = if phase > 0 { phase as usize } else { 0 };
-    // PARK is output-enabled, so explicitly blank the delayed scan's prefix.
-    for t in first_row - 8..first_row - 8 + delay {
+    // Keep the delayed scan's prefix blanked.
+    for t in first_row - 8..first_row - 8 + if controls { delay } else { 0 } {
         let word = wave.word_mut(t);
         *word = (*word & !(BK | DIN | LCK)) | blank(true);
     }
@@ -1432,9 +1510,10 @@ fn overlay_scan(wave: &mut Waveform<'_>, first_row: usize, scan_dclks: usize) {
             *word = (*word & !ROW)
                 | if (start..start + width).contains(&t) { ROW } else { 0 };
 
+            if !controls { continue; }
             let mut row_pins = blank(t < start);
             row_pins |= select_bit(i % ROWS == 0 && t < start + 2);
-            if !DISABLE_RT5990 && (start - 4..start - 2).contains(&t) {
+            if (start - 4..start - 2).contains(&t) {
                 row_pins |= LCK;
             }
             let mask = BK | DIN | LCK;

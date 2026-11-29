@@ -75,8 +75,9 @@ async fn main(_spawner: Spawner) {
         protocol::SCAN_REPEATS, protocol::ROW_ON_CFG);
     rtt_target::rprintln!("disable_rt5990={}; BK blank level={}, DIN/LCK held LOW when disabled",
         protocol::DISABLE_RT5990, u8::from(protocol::BK_ACTIVE_HIGH));
-    rtt_target::rprintln!("RT5990 line_shit={} rows, signed phase relative to ICND ROW={} DCLK",
-        protocol::LINE_RSHIFT, protocol::rt5990_delay(protocol::NORMAL_SCAN_DCLKS));
+    rtt_target::rprintln!("RT5990 line_shit={} rows, fine={} DCLK, BK high={} DCLK, effective phase={} DCLK",
+        protocol::LINE_RSHIFT, protocol::RT5990_SHIFT, protocol::RT5990_BK_HIGH,
+        if protocol::DISABLE_RT5990 { 0 } else { protocol::RT_TIMING.phase() });
     rtt_target::rprintln!("DCLK={} Hz, cfg DCLK={} Hz; normal/config dividers={}/256, {}/256",
         protocol::DCLK_HZ, protocol::CFG_DCLK_HZ,
         protocol::PIO_CLKDIV_INT << 8, protocol::CFG_CLKDIV_BITS);
@@ -141,13 +142,14 @@ async fn main(_spawner: Spawner) {
     let mut normal_ticks = 0u64;
     let mut applied = 0;
     let mut registers = *protocol::REGISTERS;
-    let mut line_shift = protocol::LINE_RSHIFT;
+    let mut timing = protocol::RT_TIMING;
+    let mut disabled = protocol::DISABLE_RT5990;
     let mut force_config = false;
     let mut pending_ack = None;
     live::start(LIVE_CONFIG_ID);
     loop {
-        let cfg_layout = protocol::config_layout(line_shift);
-        let display_layout = protocol::normal_layout(line_shift);
+        let cfg_layout = protocol::config_layout_timed(timing);
+        let display_layout = protocol::normal_layout_timed(timing);
         let cfg = &configuration[..cfg_layout.stored()];
         let slow = driver::Transfer::new(cfg, cfg_layout, 0..protocol::CONFIG_END_WORDS);
         let fast = driver::Transfer::new(cfg, cfg_layout,
@@ -192,6 +194,7 @@ async fn main(_spawner: Spawner) {
             previous_normal = !configure;
             if configure {
                 driver.send(&slow, true);
+                driver::Driver::finish_rt5990_config(disabled);
                 driver.send(&fast, false);
             } else {
                 driver.send(&display, false);
@@ -200,7 +203,7 @@ async fn main(_spawner: Spawner) {
             // Confirm only after transmitting the new display waveform.
             if !configure || protocol::CONFIG_INTERVAL == 1 {
                 if let Some(sequence) = pending_ack.take() {
-                    live::acknowledge(sequence, line_shift);
+                    live::acknowledge(sequence, timing, disabled);
                 }
             }
             if let Some(update) = live::pending(applied) {
@@ -209,13 +212,17 @@ async fn main(_spawner: Spawner) {
         };
         // send() has finished both DMA channels. Reuse the same buffers;
         // PIO can finish any queued words while no DMA reads the buffers.
-        force_config = registers != update.registers || line_shift != update.line_shift;
+        force_config = registers != update.registers || timing != update.timing || disabled != update.disabled;
+        if force_config {
+            driver::Driver::set_rt5990_disabled(update.disabled);
+        }
         registers = update.registers;
-        line_shift = update.line_shift;
-        protocol::prepare_live_frames(
-            &mut configuration[..protocol::config_layout(line_shift).stored()],
-            &mut normal[..protocol::normal_layout(line_shift).stored()],
-            update.pattern, update.gray, update.shift, &registers, line_shift);
+        timing = update.timing;
+        disabled = update.disabled;
+        protocol::prepare_timed_frames(
+            &mut configuration[..protocol::config_layout_timed(timing).stored()],
+            &mut normal[..protocol::normal_layout_timed(timing).stored()],
+            update.pattern, update.gray, update.shift, &registers, timing);
         previous_normal = false;
         applied = update.sequence;
         pending_ack = Some(applied);

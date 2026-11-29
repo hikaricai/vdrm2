@@ -22,7 +22,7 @@ probe-rs reset --chip RP235x
 
 ## 通过 SWD 热更新
 
-首次用上面的 `cargo run --release` 安装支持正负行移位热更新的固件，看到启动日志后按 `Ctrl+C` 释放探针。之后修改 `config.json` 的 `pattern`、`pattern_rshift`、`line_shit`、`gray`、`regs` 或 `regs_high_level`，执行：
+首次用上面的 `cargo run --release` 安装支持 ABI 5 热更新的固件，看到启动日志后按 `Ctrl+C` 释放探针。之后修改 `config.json` 的 `pattern`、`pattern_rshift`、`line_shit`、`rt5990_bk_high`、`rt5990_shift`、`disable_rt5990`、`gray`、`regs` 或 `regs_high_level`，执行：
 
 ```sh
 ./update.sh
@@ -30,7 +30,9 @@ probe-rs reset --chip RP235x
 
 例如把 `point_12_12` 改成 `point_13_12` 即可移动单点。寄存器仍先按 `regs_high_level` 覆盖 `regs`；有效值变化时，固件在帧边界立即发送整表配置帧，后续周期配置也用新值。更新无需重新编译、复位或写 Flash；复位后恢复烧录时的配置。用 `./update.sh --check` 可只校验配置，不访问 SWD；如需指定探针时钟，可加 `--speed 1000`。
 
-`line_shit` 改动会在帧边界重建波形和 DMA 描述符，先清空旧行选择，再发送新显示帧。脚本等待固件确认，并回读输出实际值，例如 `line_shit=-5，RT5990 相对 ICND ROW 提前 405 DCLK`。也接受旧拼写 `line_rshit` 和 `line_rshift`，只填其中一种。RAM 预留正负最大移位所需容量，但实际发送长度仍随当前 n 变化；改回 0 不保留额外空行时间。接口已升级为 ABI 4，旧固件需先烧录升级一次。
+RT5990 参数改动会在帧边界重建波形和 DMA 描述符，先消隐、清空旧行选择，再发送新显示帧。脚本等待固件确认，并回读行偏移、DCLK 偏移、BK 宽度和开关状态。`line_shit` 也接受旧拼写 `line_rshit` 和 `line_rshift`，只填其中一种。RAM 预留正负最大移位所需容量，但实际发送长度仍随当前偏移变化；改回 0 不保留额外空行时间。接口已升级为 **ABI 5**，旧固件需先烧录升级一次。
+
+`disable_rt5990=true` 通过 GPIO 输出覆盖固定 BK 消隐、DIN/LCK 低，不改变 ICND 数据。改回 false 时保持 BK 消隐，恢复 DIN/LCK，完成配置段里的行选择清空后才释放 BK。因此关闭、恢复都只需 `./update.sh`。
 
 DCLK、配置 DCLK、板型、锁存方式和颜色仍在编译时决定。`02h[5:0]` 的扫描行数和 `03h[6:0]` 的扫描组数会改变 DMA 布局，也需要重新烧录；脚本按覆盖后的实际行数和组数判断。短锁存模式预留了任意图案所需的灰度传输空间，没用到的时钟留作灰度传完后的空闲时钟；正负行移位都不改变 ICND2069 的 ROW、VSYNC 和灰度发送时刻。
 
@@ -53,7 +55,7 @@ DCLK、配置 DCLK、板型、锁存方式和颜色仍在编译时决定。`02h[
 
 `board` 不覆盖行数、`chains`、`cfg_chains`、频率或灰度。启用 `regs` 时，单颗 16×16 dev 开发板使用 **`regs["0x02"]="0x0F"、chains=1、cfg_chains=1`**；未启用 `regs` 的旧配置使用 `lines=16`。dev 的 `color="r"` 与 `"rgb"` 输出相同，`g`/`b`/`gb` 不输出灰度；direct 支持四组 RGB 分色，寄存器使用对应 R/G/B 值，同色四路镜像同一图案。`cpld_addresses` 在 dev/direct 上不产生选址信号。
 
-`pin_drive.pins` 也随板型校验：dev 接受 `sin/le/dclk/row/lck/lbk/ldata`；direct 接受 `r1/g1/b1/r2/g2/b2/r3/g3/b3/r4/g4/b4/dclk/le/row/lck/lbk/ldata`；HDL 保持原字段名。direct 的 `dclk` 指 GP19，`lbk` 指 GP15，包括 `disable_rt5990=true` 时的 SIO 消隐。三块板共用频率、灰度、配置刷新和图案编码；GPIO 波形按板型直接生成，不在 DMA 数据路径中增加逐字转换。
+`pin_drive.pins` 也随板型校验：dev 接受 `sin/le/dclk/row/lck/lbk/ldata`；direct 接受 `r1/g1/b1/r2/g2/b2/r3/g3/b3/r4/g4/b4/dclk/le/row/lck/lbk/ldata`；HDL 保持原字段名。direct 的 `dclk` 指 GP19，`lbk` 指 GP15，包括 `disable_rt5990=true` 时的固定消隐。三块板共用频率、灰度、配置刷新和图案编码；GPIO 波形按板型直接生成，不在 DMA 数据路径中增加逐字转换。
 
 2026-11-28 验证：两板 release 构建、14 组通道/配置逐字解码、dev PIO 指令检查通过；覆盖反向斜线、OUT15、单颗/双颗、重复锁存/完整写入。dev 单颗关闭行驱动、配置/普通阶段使用不同驱动强度的构建通过。相同 HDL 配置与图案下，配置帧和普通帧共 47,400 字节与修改前逐字一致（SHA-256 `5403c90e2d427f282e866e1b0f00fd5c17f901cf07cc59520b3034e51c033cbe`）。未烧录或验证实物显示。
 
@@ -100,6 +102,9 @@ HDL 驱动使用 **PIO0/SM0，SM1 输出独立时钟副本**；dev/direct 只使
 | `pattern: "point_x_y"` | 例如 `"point_0_0"` | 只点亮第 `x` 列、第 `y` 扫描行，灰度取 `gray[1]`，其余像素为零。`x` 为 `0..chains*15-1`，`y` 为 `0..lines-1`（按最终配置的扫描行数）。支持两种锁存方式 |
 | `pattern_rshift` | `0` | 按逻辑列号循环右移：原列 `x` 移到 `(x+n)%W`，可跨级联芯片，行号和灰度不变。`n` 为非负整数，`pattern_rshit` 是兼容写法 |
 | `line_shit` | `0`（省略时） | 范围 `-(lines-1)..lines-1`；兼容 `line_rshit`、`line_rshift`。只移动 RT5990 DIN/LCK/BK：正数延后，负数提前。ICND ROW/VSYNC/灰度不动；负数跨帧部分由前一帧尾部发出，支持 `update.sh` |
+| `rt5990_bk_high` | `8` | 普通帧每行 BK 高电平的 DCLK 数，范围 `1..最短行周期`，当前 `1..81`；上升沿保持原 ROW 前 8 DCLK，只移动下降沿，DIN/LCK 不动。帧头、帧尾消隐会与相邻 BK 高电平合并。支持 `update.sh` |
+| `rt5990_shift` | `0` | 普通帧 DIN/LCK/BK 整体偏移，单位 DCLK，正数向右延后、负数向左提前；范围 `±(最短行周期-1)`，当前 `-80..80`。与 `line_shit` 相加。支持 `update.sh` |
+| `disable_rt5990` | `false` | true 固定 BK 消隐、DIN/LCK 低，false 清空后恢复扫描；支持 `update.sh` |
 | `color` | `"rgb"` | 可选，`r`/`g`/`b` 分别仅亮红/绿/蓝；`rg`/`rb`/`gb` 亮对应两色；`rgb` 三色全亮。省略默认 `rgb`，非法值编译报错 |
 | `dclk_mhz` | `12.5` | 数值 1、3、6、10、12.5、20、25、26、28、30、31、32、33、34、35、40、45；1/3 为低速时序实验档，40/45 为超频实验档 |
 | `cfg_dclk_mhz` | `12.5` | 可选，配置块 DCLK MHz；省略跟随 `dclk_mhz`。正数且不高于 `dclk_mhz`，要求对称半周期和精确的 16.8 PIO 分频，分频不超过 65535 |
@@ -114,7 +119,9 @@ HDL 驱动使用 **PIO0/SM0，SM1 输出独立时钟副本**；dev/direct 只使
 
 设为 `line_shit=-5` 时，只有 RT5990 行控制提前 405 DCLK，ICND ROW 保持原时刻。提前到帧首之前的 RT5990 脉冲由前一普通帧尾部发出；配置帧尾也补齐这段，使上电、周期配置和热更新后的首个显示帧能够衔接。预扫描与有效扫描结束后的空闲区间保持消隐。普通帧长度与 `0` 一致，ICND 全部信号位置不变。54 扫时允许 `-53..53`；跨帧时软件空闲时钟仍会影响实际提前量，DCLK 数值描述 DMA 波形内的偏移。
 
-`keep_scan_time=true` 时，全部扫描均匀分配到首个 ROW 至灰度结束的窗口；不能整除的 DCLK 均匀分配，各行周期最多相差 1 DCLK。ROW 高电平仍为首行 12 DCLK、后续 4 DCLK，BK/LCK 脉宽保持 8/2 DCLK。最短行周期必须达到 14 DCLK，遍数过多会编译报错。该模式覆盖普通帧的 `timing.row_period`，不修改 GCLK 或 PWM_WIDTH。false 时普通帧使用 `timing.row_period`；省略 `timing` 的旧波形及配置帧仍用 60 DCLK。
+例如 `rt5990_bk_high=12`、`rt5990_shift=3`、`line_shit=0`：相对每行 ROW 上升沿，BK 从 `-5` 到 `+7` DCLK 为高，LCK 从 `-1` 到 `+1` DCLK 为高；首行 DIN 从 `-5` 到 `+5` DCLK 为高。当前 20 MHz 下，BK 宽度为 600 ns，三个信号整体右移 150 ns。ICND ROW、LE 和灰度时刻不变；配置帧清空及原扫描脉宽保留原值。跨帧预扫描始终消隐；普通帧头持续高电平直至允许点亮，不额外插入一次低电平。
+
+`keep_scan_time=true` 时，全部扫描均匀分配到首个 ROW 至灰度结束的窗口；不能整除的 DCLK 均匀分配，各行周期最多相差 1 DCLK。ROW 高电平仍为首行 12 DCLK、后续 4 DCLK，LCK 为 2 DCLK；BK 默认 8 DCLK，可用 `rt5990_bk_high` 调整。最短行周期必须达到 14 DCLK，遍数过多会编译报错。该模式覆盖普通帧的 `timing.row_period`，不修改 GCLK 或 PWM_WIDTH。false 时普通帧使用 `timing.row_period`；省略 `timing` 的旧波形及配置帧仍用 60 DCLK。
 
 必填字段为 `config_interval`、`chains`、`dclk_mhz`、`gray`。启用 `regs` 时必须给全 45 项；旧模式省略 `scan_repeats/lines` 时分别取 1/54。`repeat_latch: {}` 也会开启连续 latch，间隔默认为 1；已知参数的类型和范围仍会校验。
 
@@ -123,7 +130,7 @@ HDL 驱动使用 **PIO0/SM0，SM1 输出独立时钟副本**；dev/direct 只使
 未指定的引脚固定 4mA、slow；省略整个对象或 `pins: []` 时所有引脚均使用此基线。
 `"dclk"` 在当前 direct 板设置 GP19；HDL/dev 为 GP15。HDL 的 GP17 DCLK2 需要显式加入列表。
 输出启动前使用配置档位，进入高速清零和灰度块时恢复普通档位。
-指定 `lbk` 时，禁用 RT5990 后由 SIO 控制的 BK 同样应用配置。
+指定 `lbk` 时，禁用 RT5990 后固定消隐的 BK 同样应用配置。
 分频或选定引脚的电流/边沿档位变化时，先排空 PARK 尾部并停车，再更新后恢复。
 两阶段电流和边沿均相同时不额外停车或重写 GPIO。原顶层三个引脚配置字段已由 `pin_drive` 替代。
 驱动强度是 GPIO 输出能力档位，不是 ICND2069 的 LED 恒流设置；
@@ -459,7 +466,7 @@ GP15 DCLK 使用 SM0 side-set，GP17 DCLK2 使用 SM1 side-set，GP19/21 未复�
 
 2026-11-14 单 PIO/单 DMA 最终版实测：30 MHz 普通帧发送 3762 个时钟，活动时长 125.4 µs；约 5.14 µs 的块间边沿间隔使完整普通帧周期为 130.498～130.508 µs。配置时 1 MHz，每个配置块 2668 clocks；配置帧无 VSYNC/ROW，下一普通帧恢复。30 秒 RTT 运行中及退出 RTT 后抓包均通过，详见 [本轮实测](../captures/experiments/20261114_single_pio/README.md)。
 
-BK（当前 direct 为 GP15，HDL/dev 为 GP18）使用原有 DCLK/PIO 指令时序。每个 ROW 前 BK 只拉高 **8 个完整 DCLK**，当前 12.5 MHz 下为 640 ns；RT5990 清空期间也保持消隐。其他时段为低。
+BK（当前 direct 为 GP15，HDL/dev 为 GP18）使用原有 DCLK/PIO 指令时序。普通帧每行 BK 默认高 **8 个完整 DCLK**，由 `rt5990_bk_high` 控制；20 MHz 下默认 400 ns。RT5990 清空、帧头、帧尾及 PIO 空闲都持续消隐，不在第一行前插入低电平凹口；因此首个 BK 会与帧头高电平连成一段。
 
 当前 `02h=35h` 对应 54 扫。正向斜线令 `x = r % W`（`W=30`，`r` 从 0 起），第 x 列写入 `round((gray[0]×r + gray[1]×(53-r))/53)`，其余列及 OUT15 为 0。反向斜线只镜像 x；灰度在 54 行内渐变一次。
 

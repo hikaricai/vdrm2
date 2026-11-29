@@ -1,6 +1,6 @@
 use embassy_rp::{
     bind_interrupts,
-    gpio::{Drive, Level, Output, SlewRate},
+    gpio::{Drive, Level, SlewRate},
     peripherals::{
         DMA_CH0, DMA_CH1, PIN_10, PIN_13, PIN_15, PIN_16, PIN_18, PIO0,
     },
@@ -161,26 +161,13 @@ pub struct Driver {
     running: bool,
     program_origin: u8,
     pins: [pio::Pin<'static, PIO0>; PIN_COUNT],
-    bk: Option<pio::Pin<'static, PIO0>>,
+    bk: pio::Pin<'static, PIO0>,
     drive_strength: Drive,
     slew_rate: SlewRate,
-    _blank: Option<Output<'static>>,
 }
 
 impl Driver {
     pub fn new(pio: PIO0, dma: DMA_CH0, control_dma: DMA_CH1, pins: Pins) -> Self {
-        // Keep BK asserted even while PIO emits idle zeros or changes divider.
-        let (mut blank, bk_pin) = if protocol::DISABLE_RT5990 {
-            let level = if protocol::BK_ACTIVE_HIGH { Level::High } else { Level::Low };
-            (Some(Output::new(pins.lbk, level)), None)
-        } else {
-            (None, Some(pins.lbk))
-        };
-        if let Some(blank) = blank.as_mut() {
-            let selected = PIN_DRIVE_MASK & protocol::BK != 0;
-            blank.set_drive_strength(if selected { CFG_PIN_DRIVE_STRENGTH } else { Drive::_4mA });
-            blank.set_slew_rate(if selected { CFG_PIN_SLEW_RATE } else { SlewRate::Slow });
-        }
         let pio = Pio::new(pio, Irqs);
         let mut common = pio.common;
         let mut sm = pio.sm0;
@@ -211,10 +198,12 @@ impl Driver {
             common.make_pio_pin(pins.row), common.make_pio_pin(pins.lck), common.make_pio_pin(pins.ldata),
             common.make_pio_pin(pins.dclk), common.make_pio_pin(pins.dclk2),
         ];
-        let mut bk = bk_pin.map(|pin| common.make_pio_pin(pin));
+        let mut bk = common.make_pio_pin(pins.lbk);
+        // Start blanked; enabling waits until the configuration clear completes.
+        Self::set_rt5990_disabled(protocol::DISABLE_RT5990);
         // make_pio_pin resets pad settings, so configure after registration
         // and before enabling output directions or starting the SM.
-        for pin in owned_pins.iter_mut().chain(bk.as_mut()) {
+        for pin in owned_pins.iter_mut().chain(core::iter::once(&mut bk)) {
             let selected = PIN_DRIVE_MASK & (1 << pin.pin()) != 0;
             pin.set_drive_strength(if selected { CFG_PIN_DRIVE_STRENGTH } else { Drive::_4mA });
             pin.set_slew_rate(if selected { CFG_PIN_SLEW_RATE } else { SlewRate::Slow });
@@ -257,11 +246,9 @@ impl Driver {
         }
         let all = owned_pins.each_ref();
         sm.set_pins(Level::Low, &all[..SM0_PIN_COUNT]);
-        if let Some(bk) = &bk {
-            sm.set_pins(Level::Low, &[bk]);
-            sm.set_pin_dirs(pio::Direction::Out, &[bk]);
-        }
-        if !protocol::DISABLE_RT5990 && !protocol::DIN_ONE_SELECTS {
+        sm.set_pins(if protocol::BK_ACTIVE_HIGH { Level::High } else { Level::Low }, &[&bk]);
+        sm.set_pin_dirs(pio::Direction::Out, &[&bk]);
+        if !protocol::DIN_ONE_SELECTS {
             sm.set_pins(Level::High, &[&owned_pins[DIN_INDEX]]);
         }
         sm.set_pin_dirs(pio::Direction::Out, &all[..SM0_PIN_COUNT]);
@@ -271,11 +258,31 @@ impl Driver {
             clock_sm,
             _dma: dma.into_ref(), _control_dma: control_dma.into_ref(), _common: common,
             divider: protocol::PIO_CLKDIV_INT << 8,
-            running: false, program_origin: loaded.origin, _blank: blank,
+            running: false, program_origin: loaded.origin,
             pins: owned_pins,
             bk,
             drive_strength: CFG_PIN_DRIVE_STRENGTH,
             slew_rate: CFG_PIN_SLEW_RATE,
+        }
+    }
+
+    /// Assert blanking before changing either shift-chain input. The PIO
+    /// waveform remains usable in both states; no pin mux or DMA change.
+    pub fn set_rt5990_disabled(disabled: bool) {
+        use embassy_rp::pac::{IO_BANK0, io::vals::Outover};
+        IO_BANK0.gpio(protocol::BK.trailing_zeros() as usize).ctrl().modify(|w|
+            w.set_outover(if protocol::BK_ACTIVE_HIGH { Outover::HIGH } else { Outover::LOW }));
+        for pin in [protocol::DIN, protocol::LCK] {
+            IO_BANK0.gpio(pin.trailing_zeros() as usize).ctrl().modify(|w|
+                w.set_outover(if disabled { Outover::LOW } else { Outover::NORMAL }));
+        }
+    }
+
+    /// The slow block has completed the RT5990 clear before BK is released.
+    pub fn finish_rt5990_config(disabled: bool) {
+        if !disabled {
+            embassy_rp::pac::IO_BANK0.gpio(protocol::BK.trailing_zeros() as usize)
+                .ctrl().modify(|w| w.set_outover(embassy_rp::pac::io::vals::Outover::NORMAL));
         }
     }
 
@@ -330,7 +337,7 @@ impl Driver {
             #[cfg(icnd2069_hdl)]
             unsafe { self.clock_sm.exec_instr(self.program_origin as u16); }
             if pads_changed {
-                for pin in self.pins.iter_mut().chain(self.bk.as_mut())
+                for pin in self.pins.iter_mut().chain(core::iter::once(&mut self.bk))
                     .filter(|pin| PIN_DRIVE_MASK & (1 << pin.pin()) != 0) {
                     pin.set_drive_strength(if configuration {
                         CFG_PIN_DRIVE_STRENGTH
@@ -338,14 +345,6 @@ impl Driver {
                         PIN_DRIVE_STRENGTH
                     });
                     pin.set_slew_rate(if configuration { CFG_PIN_SLEW_RATE } else { PIN_SLEW_RATE });
-                }
-                if let Some(blank) = self._blank.as_mut().filter(|_| PIN_DRIVE_MASK & protocol::BK != 0) {
-                    blank.set_drive_strength(if configuration {
-                        CFG_PIN_DRIVE_STRENGTH
-                    } else {
-                        PIN_DRIVE_STRENGTH
-                    });
-                    blank.set_slew_rate(if configuration { CFG_PIN_SLEW_RATE } else { PIN_SLEW_RATE });
                 }
                 self.drive_strength = drive_strength;
                 self.slew_rate = slew_rate;

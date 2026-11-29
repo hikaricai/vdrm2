@@ -11,7 +11,7 @@ pub fn fixed_rate(cycles: u32) -> Program<32> {
     // PULL NOBLOCK copies X when FIFO is empty. Keep BK blanked across
     // software frame gaps without repeating any DIN/LCK/LE/ROW pulses.
     // ISR shifts left (configured by the driver); initialize once outside wrap.
-    let blank = !crate::protocol::DISABLE_RT5990 && crate::protocol::BK_ACTIVE_HIGH;
+    let blank = crate::protocol::BK_ACTIVE_HIGH;
     asm.set_with_side_set(SetDestination::X, u8::from(blank), 0);
     asm.mov_with_side_set(MovDestination::ISR, MovOperation::None, MovSource::X, 0);
     asm.in_with_side_set(InSource::NULL, crate::protocol::BK.trailing_zeros() as u8, 0);

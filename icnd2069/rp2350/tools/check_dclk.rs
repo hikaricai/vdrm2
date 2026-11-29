@@ -24,7 +24,7 @@ fn commands(words: &[u32]) -> Vec<usize> {
 fn main() {
     let program = dclk_program::fixed_rate(PIO_CYCLES_PER_DCLK);
     assert_eq!(program.code.len(), 7);
-    let idle = if !DISABLE_RT5990 && BK_ACTIVE_HIGH { BK } else { 0 };
+    let idle = if BK_ACTIVE_HIGH { BK } else { 0 };
     assert_eq!(program.code[0], 0xe020 | u16::from(idle != 0));
     assert_eq!(program.code[1], 0xa0c1, "MOV ISR,X");
     assert_eq!(program.code[2], 0x4060 | BK.trailing_zeros() as u16, "IN NULL,BK bit");

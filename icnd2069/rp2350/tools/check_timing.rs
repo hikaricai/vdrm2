@@ -217,15 +217,13 @@ fn main() {
         else { count * setting("ROW_PERIOD") };
     for (i, &t) in row_edges.iter().enumerate() {
         assert_eq!(t, first_row + i * scan / count);
-        if !DISABLE_RT5990 {
-            let rt = t as i32 + rt5990_delay_rows(scan, LINE_RSHIFT);
+        {
+            // Disable now uses GPIO overrides; DMA always carries a complete scan.
+            let rt = t as i32 + rt5990_delay_rows(scan, LINE_RSHIFT) + RT5990_SHIFT;
             let at = |clock: i32| clock.rem_euclid(normal.len() as i32) as usize;
             assert!((rt - 4..rt - 2).all(|clock| normal[at(clock)] & LCK != 0));
             assert!((rt - 2..rt).all(|clock| normal[at(clock)] & LCK == 0));
         }
-    }
-    if DISABLE_RT5990 {
-        assert!(normal.iter().all(|w| w & (LCK | DIN) == 0));
     }
     let last_row_fall = row_edges[count - 1] + row_widths[count - 1];
     let tail = normal.len() + sync - last_row_fall;

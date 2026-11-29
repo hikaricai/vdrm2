@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import struct
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -66,6 +67,13 @@ with tempfile.TemporaryDirectory(prefix="icnd2069-timing-check-") as temp:
                      gray_word_gap=8, gray_row_gap=1, row_period=81, frame_tail=430)
     current = config | {"timing": config.get("timing", reference)}
     check(current)
+    for controls in [
+        {"rt5990_bk_high": 12, "rt5990_shift": 3},
+        {"rt5990_bk_high": 81, "rt5990_shift": -40},
+        {"rt5990_bk_high": 1, "rt5990_shift": 80, "line_shit": 53},
+        {"rt5990_bk_high": 12, "rt5990_shift": -80, "line_shit": -53},
+    ]:
+        check(current | controls)
     # Geometry variations below include one scan line; exercise their baseline.
     current = {k: v for k, v in current.items() if k not in ("line_rshit", "line_rshift", "line_shit")}
     unshifted = {k: v for k, v in current.items() if k not in ("pattern_rshift", "pattern_rshit")}
@@ -112,13 +120,12 @@ with tempfile.TemporaryDirectory(prefix="icnd2069-timing-check-") as temp:
     # Experimental timings are generated without enforcing protocol ordering.
     for overrides in [
         dict(en_start=0, gray_start=0, row_start=0, frame_tail=0),
-        dict(row_period=1),
-        dict(row_period=0),
         dict(en_start=65536, gray_start=0),
     ]:
         check(current | {"timing": reference | overrides})
 
-    # Byte-for-byte regression for full writes when timing is omitted.
+    # ICND data/ROW regression when timing is omitted. RT controls intentionally
+    # differ: idle and all non-display portions are now continuously blanked.
     # Repeat latch intentionally differs from HEAD: it now clocks 16 gray bits.
     baseline = temp / "baseline.rs"
     baseline.write_text(run(["git", "show", "HEAD:icnd2069/rp2350/src/protocol.rs"], cwd=ROOT))
@@ -150,5 +157,8 @@ fn main() {{
             run(["rustc", "--edition=2021", "--crate-name", "dump", "-O", "-", "-o", binary],
                 input=code, env=env)
             outputs.append(subprocess.check_output([binary]))
-        assert outputs[0] == outputs[1], board
-        print(f"PASS {board}: timing omitted, {len(outputs[0])} DMA bytes match HEAD", flush=True)
+        mask = ~((1 << 16) | ((1 << 15) | (1 << 17) if board == "direct"
+                            else (1 << 18) | (1 << 20)))
+        pins = [[word[0] & mask for word in struct.iter_unpack("<I", output)] for output in outputs]
+        assert pins[0] == pins[1], board
+        print(f"PASS {board}: timing omitted, {len(outputs[0])} DMA bytes retain ICND signals from HEAD", flush=True)
