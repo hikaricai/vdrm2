@@ -33,7 +33,8 @@ fn main() {
                 _ => {}
             }
         }
-        prepare_live_frames(&mut stored_config, &mut stored_normal, pattern, range, shift, &live_regs);
+        prepare_live_frames(&mut stored_config, &mut stored_normal, pattern, range, shift, &live_regs,
+            LINE_RSHIFT);
         let mut expected = [[0; TOTAL_CHANNELS]; ROWS];
         if let Pattern::Point(x, y) = pattern {
             expected[y][(x + shift) % TOTAL_CHANNELS] = range[1];
@@ -217,8 +218,10 @@ fn main() {
     for (i, &t) in row_edges.iter().enumerate() {
         assert_eq!(t, first_row + i * scan / count);
         if !DISABLE_RT5990 {
-            assert!(normal[t - 4..t - 2].iter().all(|w| w & LCK != 0));
-            assert!(normal[t - 2..t].iter().all(|w| w & LCK == 0));
+            let rt = t as i32 + rt5990_delay_rows(scan, LINE_RSHIFT);
+            let at = |clock: i32| clock.rem_euclid(normal.len() as i32) as usize;
+            assert!((rt - 4..rt - 2).all(|clock| normal[at(clock)] & LCK != 0));
+            assert!((rt - 2..rt).all(|clock| normal[at(clock)] & LCK == 0));
         }
     }
     if DISABLE_RT5990 {

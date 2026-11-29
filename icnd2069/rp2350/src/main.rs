@@ -14,10 +14,10 @@ use embassy_time::{Instant, Timer};
 use panic_rtt_target as _;
 use static_cell::ConstStaticCell;
 
-static CONFIG_FRAME: ConstStaticCell<[u32; protocol::CONFIG_LAYOUT.stored()]> =
-    ConstStaticCell::new([0; protocol::CONFIG_LAYOUT.stored()]);
-static NORMAL_FRAME: ConstStaticCell<[u32; protocol::NORMAL_LAYOUT.stored()]> =
-    ConstStaticCell::new([0; protocol::NORMAL_LAYOUT.stored()]);
+static CONFIG_FRAME: ConstStaticCell<[u32; protocol::CONFIG_CAPACITY]> =
+    ConstStaticCell::new([0; protocol::CONFIG_CAPACITY]);
+static NORMAL_FRAME: ConstStaticCell<[u32; protocol::NORMAL_CAPACITY]> =
+    ConstStaticCell::new([0; protocol::NORMAL_CAPACITY]);
 
 /// Hundredths of FPS, without floating point or scaling the full numerator.
 fn fps_x100(clock_hz: u64, frames: u64, ticks: u64) -> u64 {
@@ -64,7 +64,10 @@ async fn main(_spawner: Spawner) {
     let mut driver = driver::Driver::new(p.PIO0, p.DMA_CH0, p.DMA_CH1, pins);
     let configuration = CONFIG_FRAME.take();
     let normal = NORMAL_FRAME.take();
-    protocol::prepare_stored_frames(configuration, normal, &protocol::pattern_frame_range(PATTERN, GRAY_RANGE));
+    protocol::prepare_stored_frames(
+        &mut configuration[..protocol::CONFIG_LAYOUT.stored()],
+        &mut normal[..protocol::NORMAL_LAYOUT.stored()],
+        &protocol::pattern_frame_range(PATTERN, GRAY_RANGE));
     rtt_target::rprintln!("ICND2069 board={}: PIO SM0 + DMA0/1, SM1 clock copy={}; continuous idle-zero clocks",
         protocol::BOARD, protocol::HDL_BOARD);
     rtt_target::rprintln!("chains={}, cfg_chains={}, lines={}, scan_repeats={}, row_on_cfg={}",
@@ -72,6 +75,8 @@ async fn main(_spawner: Spawner) {
         protocol::SCAN_REPEATS, protocol::ROW_ON_CFG);
     rtt_target::rprintln!("disable_rt5990={}; BK blank level={}, DIN/LCK held LOW when disabled",
         protocol::DISABLE_RT5990, u8::from(protocol::BK_ACTIVE_HIGH));
+    rtt_target::rprintln!("RT5990 line_shit={} rows, signed phase relative to ICND ROW={} DCLK",
+        protocol::LINE_RSHIFT, protocol::rt5990_delay(protocol::NORMAL_SCAN_DCLKS));
     rtt_target::rprintln!("DCLK={} Hz, cfg DCLK={} Hz; normal/config dividers={}/256, {}/256",
         protocol::DCLK_HZ, protocol::CFG_DCLK_HZ,
         protocol::PIO_CLKDIV_INT << 8, protocol::CFG_CLKDIV_BITS);
@@ -136,13 +141,19 @@ async fn main(_spawner: Spawner) {
     let mut normal_ticks = 0u64;
     let mut applied = 0;
     let mut registers = *protocol::REGISTERS;
-    let mut config_update = None;
+    let mut line_shift = protocol::LINE_RSHIFT;
+    let mut force_config = false;
+    let mut pending_ack = None;
     live::start(LIVE_CONFIG_ID);
     loop {
-        let slow = driver::Transfer::new(configuration, protocol::CONFIG_LAYOUT, 0..protocol::CONFIG_END_WORDS);
-        let fast = driver::Transfer::new(configuration, protocol::CONFIG_LAYOUT,
-            protocol::CONFIG_END_WORDS..protocol::CONFIG_LAYOUT.total);
-        let display = driver::Transfer::new(normal, protocol::NORMAL_LAYOUT, 0..protocol::NORMAL_FRAME_DCLKS);
+        let cfg_layout = protocol::config_layout(line_shift);
+        let display_layout = protocol::normal_layout(line_shift);
+        let cfg = &configuration[..cfg_layout.stored()];
+        let slow = driver::Transfer::new(cfg, cfg_layout, 0..protocol::CONFIG_END_WORDS);
+        let fast = driver::Transfer::new(cfg, cfg_layout,
+            protocol::CONFIG_END_WORDS..cfg_layout.total);
+        let display = driver::Transfer::new(&normal[..display_layout.stored()],
+            display_layout, 0..display_layout.total);
         let update = loop {
             // Account the preceding frame and software gaps when it was normal.
             let start = Instant::now();
@@ -176,7 +187,8 @@ async fn main(_spawner: Spawner) {
                 report = start;
                 led.toggle();
             }
-            let configure = cursor.next().0 || config_update.is_some();
+            let configure = cursor.next().0 || force_config;
+            force_config = false;
             previous_normal = !configure;
             if configure {
                 driver.send(&slow, true);
@@ -185,8 +197,11 @@ async fn main(_spawner: Spawner) {
                 driver.send(&display, false);
             }
             frames = frames.wrapping_add(1);
-            if let Some(sequence) = config_update.take() {
-                live::acknowledge(sequence);
+            // Confirm only after transmitting the new display waveform.
+            if !configure || protocol::CONFIG_INTERVAL == 1 {
+                if let Some(sequence) = pending_ack.take() {
+                    live::acknowledge(sequence, line_shift);
+                }
             }
             if let Some(update) = live::pending(applied) {
                 break update;
@@ -194,15 +209,15 @@ async fn main(_spawner: Spawner) {
         };
         // send() has finished both DMA channels. Reuse the same buffers;
         // PIO can finish any queued words while no DMA reads the buffers.
-        protocol::prepare_live_frames(configuration, normal, update.pattern, update.gray, update.shift,
-            &update.registers);
+        force_config = registers != update.registers || line_shift != update.line_shift;
+        registers = update.registers;
+        line_shift = update.line_shift;
+        protocol::prepare_live_frames(
+            &mut configuration[..protocol::config_layout(line_shift).stored()],
+            &mut normal[..protocol::normal_layout(line_shift).stored()],
+            update.pattern, update.gray, update.shift, &registers, line_shift);
         previous_normal = false;
         applied = update.sequence;
-        if registers != update.registers {
-            registers = update.registers;
-            config_update = Some(applied);
-        } else {
-            live::acknowledge(applied);
-        }
+        pending_ack = Some(applied);
     }
 }

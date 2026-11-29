@@ -33,6 +33,8 @@ struct Config {
     row_on_cfg: bool,
     #[serde(default)]
     disable_rt5990: bool,
+    #[serde(default, alias = "line_rshit", alias = "line_shit")]
+    line_rshift: i32,
     dclk_mhz: f64,
     #[serde(default)]
     cfg_dclk_mhz: Option<f64>,
@@ -286,7 +288,8 @@ fn main() {
         }
     }
     strip_notes(&mut fixed);
-    for key in ["pattern", "pattern_rshift", "pattern_rshit", "gray", "regs", "regs_high_level"] {
+    for key in ["pattern", "pattern_rshift", "pattern_rshit", "gray", "regs", "regs_high_level",
+                "line_rshit", "line_rshift", "line_shit"] {
         fixed.as_object_mut().unwrap().remove(key);
     }
     let mut config: Config = serde_json::from_str(&json).expect("invalid config.json");
@@ -339,6 +342,8 @@ fn main() {
         fixed["regs.lines (02h)"] = config.lines.into();
         fixed["regs.scan_repeats (03h)"] = config.scan_repeats.into();
     }
+    assert!(config.line_rshift.unsigned_abs() < u32::from(config.lines),
+        "config.json: absolute line_shit/line_rshit/line_rshift must be less than scan lines");
     let mut hash = DefaultHasher::new();
     fixed.to_string().hash(&mut hash);
     let fixed_id = hash.finish();
@@ -496,6 +501,7 @@ fn main() {
     println!("cargo:rustc-env=ICND2069_CFG_PRE_CLR_CHAINS={}", config.cfg_pre_clr_chains);
     println!("cargo:rustc-env=ICND2069_ROW_ON_CFG={}", u8::from(config.row_on_cfg));
     println!("cargo:rustc-env=ICND2069_DISABLE_RT5990={}", u8::from(config.disable_rt5990));
+    println!("cargo:rustc-env=ICND2069_LINE_RSHIFT={}", config.line_rshift);
     println!("cargo:rustc-env=ICND2069_DCLK_MHZ={}", config.dclk_mhz);
     println!("cargo:rustc-env=ICND2069_CFG_DCLK_HZ={}", cfg_dclk_hz.round() as u32);
     println!("cargo:rustc-env=ICND2069_GCLK_HZ={gclk_hz}");
@@ -515,9 +521,10 @@ fn main() {
         _ => unreachable!(),
     };
     let words: Vec<u32> = [kind, target_channel as u32, target_row as u32, config.pattern_rshift,
-        u32::from(gray[0]) | (u32::from(gray[1]) << 16)].into_iter().chain(live_regs).collect();
+        u32::from(gray[0]) | (u32::from(gray[1]) << 16)].into_iter().chain(live_regs)
+        .chain([config.line_rshift as u32]).collect();
     fs::write(out.join("live_config.json"), serde_json::json!({
-        "abi": 2,
+        "abi": 4,
         "fixed": fixed,
         "id": [fixed_id as u32, (fixed_id >> 32) as u32],
         "words": words,

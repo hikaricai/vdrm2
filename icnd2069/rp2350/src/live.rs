@@ -1,18 +1,23 @@
 use core::sync::atomic::{AtomicU32, Ordering};
 
-use crate::protocol::{Pattern, RegisterTable, CHAIN_COPIES, GROUPS, RAW_REGS, REGISTERS, ROWS, TOTAL_CHANNELS};
+use crate::protocol::{self, Pattern, RegisterTable, CHAIN_COPIES, GROUPS, RAW_REGS, REGISTERS, ROWS, TOTAL_CHANNELS};
 
 // SWD layout: magic, config ID (2 words), applied sequence, 5 picture words,
-// 45 register words, then the published sequence.
+// 45 register words, line delay, published sequence, applied delay (rows/clocks).
 const REG_START: usize = 9;
-const PUBLISHED: usize = REG_START + REGISTERS.len();
+const LINE_SHIFT: usize = REG_START + REGISTERS.len();
+const PUBLISHED: usize = LINE_SHIFT + 1;
+const APPLIED_LINE: usize = PUBLISHED + 1;
+const APPLIED_CLOCKS: usize = PUBLISHED + 2;
 #[no_mangle]
-static ICND2069_LIVE: [AtomicU32; PUBLISHED + 1] = [const { AtomicU32::new(0) }; PUBLISHED + 1];
-const MAGIC: u32 = 0x49434e02;
+static ICND2069_LIVE: [AtomicU32; APPLIED_CLOCKS + 1] =
+    [const { AtomicU32::new(0) }; APPLIED_CLOCKS + 1];
+const MAGIC: u32 = 0x49434e04;
 
 pub fn start(id: [u32; 2]) {
     ICND2069_LIVE[1].store(id[0], Ordering::Relaxed);
     ICND2069_LIVE[2].store(id[1], Ordering::Relaxed);
+    acknowledge(0, protocol::LINE_RSHIFT);
     ICND2069_LIVE[0].store(MAGIC, Ordering::Release);
 }
 
@@ -21,6 +26,7 @@ pub struct Update {
     pub pattern: Pattern,
     pub gray: [u16; 2],
     pub shift: usize,
+    pub line_shift: i32,
     pub registers: RegisterTable,
 }
 
@@ -40,6 +46,10 @@ pub fn pending(applied: u32) -> Option<Update> {
         _ => return None,
     };
     let shift = words[7].load(Ordering::Relaxed) as usize;
+    let line_shift = words[LINE_SHIFT].load(Ordering::Relaxed) as i32;
+    if line_shift.unsigned_abs() as usize >= ROWS {
+        return None;
+    }
     let gray = words[8].load(Ordering::Relaxed);
     let mut registers = *REGISTERS;
     if !RAW_REGS.is_empty() {
@@ -55,9 +65,14 @@ pub fn pending(applied: u32) -> Option<Update> {
             *rgb = [r, g, b];
         }
     }
-    Some(Update { sequence, pattern, gray: [gray as u16, (gray >> 16) as u16], shift, registers })
+    Some(Update { sequence, pattern, gray: [gray as u16, (gray >> 16) as u16],
+        shift, line_shift, registers })
 }
 
-pub fn acknowledge(sequence: u32) {
+pub fn acknowledge(sequence: u32, line_shift: i32) {
+    ICND2069_LIVE[APPLIED_LINE].store(line_shift as u32, Ordering::Relaxed);
+    ICND2069_LIVE[APPLIED_CLOCKS].store(
+        protocol::rt5990_delay_rows(protocol::NORMAL_SCAN_DCLKS, line_shift) as u32,
+        Ordering::Relaxed);
     ICND2069_LIVE[3].store(sequence, Ordering::Release);
 }

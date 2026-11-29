@@ -66,6 +66,8 @@ with tempfile.TemporaryDirectory(prefix="icnd2069-timing-check-") as temp:
                      gray_word_gap=8, gray_row_gap=1, row_period=81, frame_tail=430)
     current = config | {"timing": config.get("timing", reference)}
     check(current)
+    # Geometry variations below include one scan line; exercise their baseline.
+    current = {k: v for k, v in current.items() if k not in ("line_rshit", "line_rshift", "line_shit")}
     unshifted = {k: v for k, v in current.items() if k not in ("pattern_rshift", "pattern_rshit")}
     for pattern, shift in (("diagonal", 1), ("diagonal_rev", 1), ("col_29", 31)):
         shifted = unshifted | {"board": "direct", "chains": 2, "pattern": pattern,

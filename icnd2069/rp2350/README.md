@@ -22,7 +22,7 @@ probe-rs reset --chip RP235x
 
 ## 通过 SWD 热更新
 
-首次用上面的 `cargo run --release` 安装支持寄存器热更新的固件，看到启动日志后按 `Ctrl+C` 释放探针。之后修改 `config.json` 的 `pattern`、`pattern_rshift`、`gray`、`regs` 或 `regs_high_level`，执行：
+首次用上面的 `cargo run --release` 安装支持正负行移位热更新的固件，看到启动日志后按 `Ctrl+C` 释放探针。之后修改 `config.json` 的 `pattern`、`pattern_rshift`、`line_shit`、`gray`、`regs` 或 `regs_high_level`，执行：
 
 ```sh
 ./update.sh
@@ -30,7 +30,9 @@ probe-rs reset --chip RP235x
 
 例如把 `point_12_12` 改成 `point_13_12` 即可移动单点。寄存器仍先按 `regs_high_level` 覆盖 `regs`；有效值变化时，固件在帧边界立即发送整表配置帧，后续周期配置也用新值。更新无需重新编译、复位或写 Flash；复位后恢复烧录时的配置。用 `./update.sh --check` 可只校验配置，不访问 SWD；如需指定探针时钟，可加 `--speed 1000`。
 
-DCLK、配置 DCLK、板型、锁存方式和颜色仍在编译时决定。`02h[5:0]` 的扫描行数和 `03h[6:0]` 的扫描组数会改变 DMA 布局，也需要重新烧录；脚本按覆盖后的实际行数和组数判断。短锁存模式预留了任意图案所需的灰度传输空间，没用到的时钟留作灰度传完后的空闲时钟；VSYNC、ROW 起点和显式 `row_period` 保持原配置。
+`line_shit` 改动会在帧边界重建波形和 DMA 描述符，先清空旧行选择，再发送新显示帧。脚本等待固件确认，并回读输出实际值，例如 `line_shit=-5，RT5990 相对 ICND ROW 提前 405 DCLK`。也接受旧拼写 `line_rshit` 和 `line_rshift`，只填其中一种。RAM 预留正负最大移位所需容量，但实际发送长度仍随当前 n 变化；改回 0 不保留额外空行时间。接口已升级为 ABI 4，旧固件需先烧录升级一次。
+
+DCLK、配置 DCLK、板型、锁存方式和颜色仍在编译时决定。`02h[5:0]` 的扫描行数和 `03h[6:0]` 的扫描组数会改变 DMA 布局，也需要重新烧录；脚本按覆盖后的实际行数和组数判断。短锁存模式预留了任意图案所需的灰度传输空间，没用到的时钟留作灰度传完后的空闲时钟；正负行移位都不改变 ICND2069 的 ROW、VSYNC 和灰度发送时刻。
 
 ## 选择板型
 
@@ -97,6 +99,7 @@ HDL 驱动使用 **PIO0/SM0，SM1 输出独立时钟副本**；dev/direct 只使
 | `pattern` | `"diagonal"` | 总宽 W 为 `chains×每颗有效通道数`。`col_x` 点亮指定列，范围 `0..W-1`，沿行按 `gray[1] → gray[0]` 渐变，行数=1 时取 `gray[1]`。`diagonal` 为正向斜线（默认），列 0→W-1 循环；`diagonal_rev` 为反向，列 W-1→0 循环，逐行灰度与正向相同。均支持两种锁存方式 |
 | `pattern: "point_x_y"` | 例如 `"point_0_0"` | 只点亮第 `x` 列、第 `y` 扫描行，灰度取 `gray[1]`，其余像素为零。`x` 为 `0..chains*15-1`，`y` 为 `0..lines-1`（按最终配置的扫描行数）。支持两种锁存方式 |
 | `pattern_rshift` | `0` | 按逻辑列号循环右移：原列 `x` 移到 `(x+n)%W`，可跨级联芯片，行号和灰度不变。`n` 为非负整数，`pattern_rshit` 是兼容写法 |
+| `line_shit` | `0`（省略时） | 范围 `-(lines-1)..lines-1`；兼容 `line_rshit`、`line_rshift`。只移动 RT5990 DIN/LCK/BK：正数延后，负数提前。ICND ROW/VSYNC/灰度不动；负数跨帧部分由前一帧尾部发出，支持 `update.sh` |
 | `color` | `"rgb"` | 可选，`r`/`g`/`b` 分别仅亮红/绿/蓝；`rg`/`rb`/`gb` 亮对应两色；`rgb` 三色全亮。省略默认 `rgb`，非法值编译报错 |
 | `dclk_mhz` | `12.5` | 数值 1、3、6、10、12.5、20、25、26、28、30、31、32、33、34、35、40、45；1/3 为低速时序实验档，40/45 为超频实验档 |
 | `cfg_dclk_mhz` | `12.5` | 可选，配置块 DCLK MHz；省略跟随 `dclk_mhz`。正数且不高于 `dclk_mhz`，要求对称半周期和精确的 16.8 PIO 分频，分频不超过 65535 |
@@ -106,6 +109,10 @@ HDL 驱动使用 **PIO0/SM0，SM1 输出独立时钟副本**；dev/direct 只使
 | `gray` | `"0xffff,0xffff"` | 必填；支持单个整数、两个整数的数组、`"0xffff"` 或 `"0x0000,0xffff"`；连续 latch 和完整写入都支持 0～65535，越界编译报错 |
 | `repeat_latch` | 当前启用 | 可选对象；固定列和斜线均支持连续 latch，省略时完整写入相同图案 |
 | `repeat_latch.repeat_latch_gap` | 备用值为 `1` | 整数 1～64，省略为 1；连续重复锁存之间 LAT 低电平的完整 DCLK 数 |
+
+例如 `line_rshit=5`、`timing.row_period=81` 时，普通帧 RT5990 行控制比原时刻晚 405 DCLK；20 MHz 下为 20.25 μs。ICND2069 逻辑第 7 行显示时，RT5990 选中物理第 2 行。每帧开头尚未启动行扫的部分保持消隐，因此 `point_0_0` 可能不再点亮；这是故意制造行列相位差的诊断参数，不是循环平移图案。配置帧按自身行周期计算相同的 n 行延迟，初始化清空 RT5990 的脉冲不移动。设置 `disable_rt5990=true` 时仍保持行扫关闭。
+
+设为 `line_shit=-5` 时，只有 RT5990 行控制提前 405 DCLK，ICND ROW 保持原时刻。提前到帧首之前的 RT5990 脉冲由前一普通帧尾部发出；配置帧尾也补齐这段，使上电、周期配置和热更新后的首个显示帧能够衔接。预扫描与有效扫描结束后的空闲区间保持消隐。普通帧长度与 `0` 一致，ICND 全部信号位置不变。54 扫时允许 `-53..53`；跨帧时软件空闲时钟仍会影响实际提前量，DCLK 数值描述 DMA 波形内的偏移。
 
 `keep_scan_time=true` 时，全部扫描均匀分配到首个 ROW 至灰度结束的窗口；不能整除的 DCLK 均匀分配，各行周期最多相差 1 DCLK。ROW 高电平仍为首行 12 DCLK、后续 4 DCLK，BK/LCK 脉宽保持 8/2 DCLK。最短行周期必须达到 14 DCLK，遍数过多会编译报错。该模式覆盖普通帧的 `timing.row_period`，不修改 GCLK 或 PWM_WIDTH。false 时普通帧使用 `timing.row_period`；省略 `timing` 的旧波形及配置帧仍用 60 DCLK。
 
