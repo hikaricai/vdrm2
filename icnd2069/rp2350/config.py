@@ -6,7 +6,7 @@ from fractions import Fraction
 
 
 # 常用调试。改图案、灰度、BK、行偏移或下方 ICND 画质参数后，运行 ./update.sh。
-pattern = "diagonal_rev"                 # 单点例："point_3_8"（列3、行8） diagonal diagonal_rev
+pattern = "diagonal"                 # 单点例："point_3_8"（列3、行8） diagonal diagonal_rev
 pattern_rshift = 0                    # 图案向右循环移动的列数
 gray = (0xFFFF, 0xFFFF)               # 灰度下限、上限；单点用第二项
 color = "rgb"                        # r/g/b/rgb；换颜色需要重建烧录
@@ -19,7 +19,7 @@ lines = 54                           # 0x02[5:0] = 行数 − 1
 scan_repeats = 1                     # 0x03[6:0] = 组数 − 1
 
 # p.13：内部 GCLK；手册 §1 的外部 DCLK 在下方「RP2350 外部时序」
-gclk = "10/(4*1)"                    # 0x04 写 M，0x05 写 P；P/(M*N)，当前推算 75 MHz
+gclk = "12/(4*1)"                    # 0x04 写 M，0x05 写 P；P/(M*N)，当前推算 75 MHz
 gclk_n_code = 1                      # 0x06[1:0] 原始编码；数学 N 的完整映射未公开
 
 # p.14～15：加速倍率与行时长 A～D；这些字段只控制 ICND 内部时序
@@ -28,12 +28,12 @@ first_line_time = (3, 6, 10)         # A：0x0E[4:0]，低灰首行补偿时间 
 # 加速倍率 1×/2×/4×/8×/16×/32× 对应 K=255/128/64/32/16/8。手册允许手填 1..255，
 # 本固件接受 4..255，且每色 coupling_1 < 4×K。K 越大，显示段越长。
 # 设 R=P/(M×N)=GCLK/DCLK，则 B=4×K/R+1，单位为 DCLK 周期。
-pwm_width = 32
+pwm_width = 55
 # C：有效显示结束到开始消影的间隔（手册 p.15）。0x0F[3:0] 填 0..15，可逐色设置。
 # 每档 2 个 GCLK 周期，即 C=2×ghost_start/R 个 DCLK 周期；0 表示不加间隔。
 # 这项只推迟消影开始；消影持续多久由下方 ghost_time（D）控制。
-ghost_start = 1
-ghost_time = 16                      # D：0x0D[4:0]，消影持续时间 0..31（p.16 第3项）
+ghost_start = 0
+ghost_time = 0                      # D：0x0D[4:0]，消影持续时间 0..31（p.16 第3项）
 # E 是手册的换行余量，不是独立寄存器；不用于推导本板外部 ROW 周期。
 
 # p.16：画质配置（第3、6项已列在 A～D）
@@ -64,7 +64,7 @@ timing = dict(
     row_start=28,                     # 相对 VSYNC；单位 DCLK
     gray_word_gap=8,
     gray_row_gap=8,
-    row_period=81,                   # 每行 DCLK 数；历史记录小于81有噪声
+    row_period=82,                   # 每行 DCLK 数；历史记录小于81有噪声
     frame_tail=0,
 )
 
