@@ -28,7 +28,7 @@
         "lines": 54,
         "pwm_width": 32,
         "_gclk_doc": "按 P/(M*N) 填三个整数，保留括号，不写等号。GCLK(MHz)=DCLK(MHz)*P/(M*N)；例 10/(4*1)=2.5，DCLK=12.5 时按 N=1 推算 GCLK=31.25 MHz（非实测）。04h 写 M，05h 写 P；06h[1:0] 写 gclk_n_code。指南未给 N 的编码映射，N 改动时需独立核对编码；默认编码 1 来自商业抓包。",
-        "gclk": "16/(4*1)",
+        "gclk": "10/(4*1)",
         "gclk_n_code": 1
     },
     "regs": {
@@ -94,7 +94,7 @@
     "color": "rgb",
     "pattern_doc": "hdl/direct每颗15列（OUT15写零），dev每颗16列；总宽W=chains×每颗列数。point_x_y：只点亮第x列、第y扫描行，x=0..chains*15-1，y=0..lines-1，灰度取gray[1]。col_x：第x列，范围0..W-1；diagonal：列0→W-1循环（默认）；diagonal_rev：列W-1→0循环。列和斜线图案沿扫描行从gray[1]渐变到gray[0]。均支持pattern_rshift和repeat_latch。",
     "_pattern": "diagonal还有有列拖影 在30m还会空点 diagonal_revh会好很多",
-    "pattern": "point_3_8",
+    "pattern": "point_1_1",
     "pattern_rshift": 0,
     "line_shit": 0,
     "_rt5990_bk_high_doc": "改这个参数明显改善寄生电容影响导致的拖影",
