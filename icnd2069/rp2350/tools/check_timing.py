@@ -71,6 +71,11 @@ with tempfile.TemporaryDirectory(prefix="icnd2069-timing-check-") as temp:
         check(shifted)
         shifted.pop("repeat_latch")
         check(shifted)
+    point = unshifted | {"board": "direct", "chains": 2, "pattern": "point_29_15",
+                         "lines": 16, "repeat_latch": {"repeat_latch_gap": 1}}
+    check(point)
+    point.pop("repeat_latch")
+    check(point | {"pattern_rshift": 1})
     check(current | {"repeat_latch": {"repeat_latch_gap": 1},
                      "timing": reference | {"gray_start": 30}})
     check(current | {"row_on_cfg": True, "pattern": "diagonal_rev"})
@@ -88,14 +93,14 @@ with tempfile.TemporaryDirectory(prefix="icnd2069-timing-check-") as temp:
     # Exact serial reference timing, on host only: 8 chains × 40 rows × 64 scans.
     check(full | {"board": "direct", "chains": 8, "cfg_chains": 8,
                   "lines": 40, "scan_repeats": 64, "keep_scan_time": False,
-                  "timing": reference})
+                  "timing": reference, "pattern": "diagonal"})
     # Every timing parameter differs: ensure values are consumed, not hardcoded.
     altered = dict(en_start=21, gray_start=900, row_start=40,
                    gray_word_gap=3, gray_row_gap=5, row_period=97, frame_tail=510)
     check(full | {"timing": altered})
     kept = {k: v for k, v in current.items() if k not in ("regs", "regs_high_level")}
     check(kept | {"timing": altered, "scan_repeats": 1, "keep_scan_time": True, "disable_rt5990": True})
-    check(full | {"lines": 1, "scan_repeats": 1})
+    check(full | {"lines": 1, "scan_repeats": 1, "pattern": "point_0_0"})
 
     # Experimental timings are generated without enforcing protocol ordering.
     for overrides in [

@@ -9,20 +9,23 @@ fn setting(name: &str) -> usize {
 }
 
 fn main() {
-    let pattern = if COLUMN_PATTERN { Pattern::Column(TARGET_CHANNEL) }
+    let pattern = if let Some(row) = POINT_ROW { Pattern::Point(TARGET_CHANNEL, row) }
+        else if COLUMN_PATTERN { Pattern::Column(TARGET_CHANNEL) }
         else if REVERSE_DIAGONAL { Pattern::DiagonalReverse } else { Pattern::Diagonal };
     let image = pattern_frame_range(pattern, [0xffff, 0x8021]);
     let shift: usize = option_env!("ICND2069_PATTERN_RSHIFT").unwrap_or("0").parse().unwrap();
     for (row, values) in image.iter().enumerate() {
         let column = match pattern {
-            Pattern::Column(column) => column,
+            Pattern::Column(column) | Pattern::Point(column, _) => column,
             Pattern::Diagonal => row % TOTAL_CHANNELS,
             Pattern::DiagonalReverse => TOTAL_CHANNELS - 1 - row % TOTAL_CHANNELS,
             Pattern::Normal => unreachable!(),
         };
         let column = (column + shift % TOTAL_CHANNELS) % TOTAL_CHANNELS;
-        let gray = if ROWS == 1 { 0x8021 } else {
-            (0x8021 as f64 + (0xffff - 0x8021) as f64 * row as f64 / (ROWS - 1) as f64).round() as u16
+        let gray = match pattern {
+            Pattern::Point(_, y) => if row == y { 0x8021 } else { 0 },
+            _ if ROWS == 1 => 0x8021,
+            _ => (0x8021 as f64 + (0xffff - 0x8021) as f64 * row as f64 / (ROWS - 1) as f64).round() as u16,
         };
         for (out, &value) in values.iter().enumerate() {
             assert_eq!(value, if out == column { gray } else { 0 }, "row={row} column={out}");

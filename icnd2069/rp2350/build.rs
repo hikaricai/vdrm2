@@ -385,18 +385,30 @@ fn main() {
     assert!(config.cfg_pre_clr_chains <= 64, "config.json: cfg_pre_clr_chains must be 0..=64");
     assert!(matches!(config.color.as_str(), "r" | "g" | "b" | "rg" | "rb" | "gb" | "rgb"),
         "config.json: color must be r, g, b, rg, rb, gb or rgb");
-    let (pattern_kind, pattern_variant, target_channel) = if config.pattern == "diagonal" {
-        ("diagonal", "Diagonal".to_owned(), 0)
+    let coordinate = |value: &str| {
+        if value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        value.parse::<usize>().ok()
+    };
+    let (pattern_kind, pattern_variant, target_channel, target_row) = if config.pattern == "diagonal" {
+        ("diagonal", "Diagonal".to_owned(), 0, 0)
     } else if config.pattern == "diagonal_rev" {
-        ("diagonal_rev", "DiagonalReverse".to_owned(), 0)
-    } else {
-        let column = config.pattern.strip_prefix("col_")
-            .filter(|value| !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()))
-            .and_then(|value| value.parse::<usize>().ok())
-            .expect("config.json: pattern must be diagonal, diagonal_rev or col_x (x is a nonnegative decimal column)");
+        ("diagonal_rev", "DiagonalReverse".to_owned(), 0, 0)
+    } else if let Some(column) = config.pattern.strip_prefix("col_") {
+        let column = coordinate(column).expect("config.json: col_x requires a nonnegative decimal column");
         assert!(column < usize::from(config.chains) * led_channels,
             "config.json: col_x column must be in 0..chains*{led_channels}-1 for {}", config.board);
-        ("col", format!("Column({column})"), column)
+        ("col", format!("Column({column})"), column, 0)
+    } else if let Some(point) = config.pattern.strip_prefix("point_") {
+        let (x, y) = point.split_once('_')
+            .and_then(|(x, y)| Some((coordinate(x)?, coordinate(y)?)))
+            .expect("config.json: point_x_y requires two nonnegative decimal coordinates, e.g. point_0_0");
+        assert!(x < usize::from(config.chains) * 15, "config.json: point_x_y x must be in 0..chains*15-1");
+        assert!(y < usize::from(config.lines), "config.json: point_x_y y must be in 0..lines-1");
+        ("point", format!("Point({x}, {y})"), x, y)
+    } else {
+        panic!("config.json: pattern must be diagonal, diagonal_rev, col_x or point_x_y");
     };
     assert!(
         [1.0, 3.0, 6.0, 10.0, 12.5, 20.0, 25.0, 26.0, 28.0, 30.0, 31.0, 32.0, 33.0, 34.0, 35.0, 40.0, 45.0].contains(&config.dclk_mhz),
@@ -478,6 +490,7 @@ fn main() {
     println!("cargo:rustc-env=ICND2069_SHORT_DATA={}", u8::from(continuous_latch));
     println!("cargo:rustc-env=ICND2069_REPEAT_LATCH_GAP={latch_gap}");
     println!("cargo:rustc-env=ICND2069_TARGET_CHANNEL={target_channel}");
+    println!("cargo:rustc-env=ICND2069_TARGET_ROW={target_row}");
     fs::write(
         out.join("pattern_config.rs"),
         format!(

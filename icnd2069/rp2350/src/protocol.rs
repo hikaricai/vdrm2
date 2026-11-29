@@ -290,7 +290,13 @@ pub const COLUMN_PATTERN: bool = match option_env!("ICND2069_PATTERN") {
     Some(value) => matches!(value.as_bytes(), b"col"),
     None => false,
 };
-/// Both diagonal and fixed-column patterns permit repeated zero latches.
+#[cfg(not(target_os = "none"))]
+pub const POINT_ROW: Option<usize> = match (option_env!("ICND2069_PATTERN"), option_env!("ICND2069_TARGET_ROW")) {
+    (Some(pattern), Some(row)) if matches!(pattern.as_bytes(), b"point") =>
+        Some(unsigned_setting(row) as usize),
+    _ => None,
+};
+/// Sparse patterns permit repeated zero latches.
 pub const CONTINUOUS_LATCH: bool = match option_env!("ICND2069_CONTINUOUS_LATCH") {
     Some(value) => {
         let bytes = value.as_bytes();
@@ -1071,6 +1077,7 @@ pub enum Pattern {
     Diagonal,
     DiagonalReverse,
     Column(usize),
+    Point(usize, usize),
     Normal,
 }
 
@@ -1084,11 +1091,14 @@ pub fn pattern_frame(pattern: Pattern, gray: u16) -> Frame {
 /// Diagonal keeps column (row % TOTAL_CHANNELS), fading across the whole frame.
 /// DiagonalReverse mirrors Diagonal across the full chain width, keeping row gray.
 /// Column fades gray[1] to gray[0] from the first to the last row.
+/// Point lights one pixel at gray[1], reusing the fixed-column latch timing.
 /// Column = chip * LED_CHANNELS + OUT; chip 0 is nearest the MCU.
 /// Integer interpolation rounds to the nearest gray and preserves endpoints.
 pub fn pattern_frame_range(pattern: Pattern, gray: [u16; 2]) -> Frame {
-    if let Pattern::Column(column) = pattern {
-        assert!(column < TOTAL_CHANNELS);
+    match pattern {
+        Pattern::Column(column) => assert!(column < TOTAL_CHANNELS),
+        Pattern::Point(x, y) => assert!(x < CHAIN_COPIES * 15 && y < ROWS),
+        _ => {}
     }
     let mut frame = [[0; TOTAL_CHANNELS]; ROWS];
     for (row, values) in frame.iter_mut().enumerate() {
@@ -1106,6 +1116,12 @@ pub fn pattern_frame_range(pattern: Pattern, gray: [u16; 2]) -> Frame {
                         continue;
                     }
                     (ROWS - 1 - row, ROWS - 1)
+                }
+                Pattern::Point(x, y) => {
+                    if row == y && out == shift_column(x) {
+                        *value = gray[1];
+                    }
+                    continue;
                 }
                 Pattern::Normal => (
                     (out + TOTAL_CHANNELS - row % TOTAL_CHANNELS) % TOTAL_CHANNELS,

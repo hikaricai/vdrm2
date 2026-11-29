@@ -83,7 +83,8 @@ HDL 驱动使用 **PIO0/SM0，SM1 输出独立时钟副本**；dev/direct 只使
 | `cpld_addresses` | `[3, 3, 3]` | 可选，配置和灰度共用的三组独立地址；0～5 单路、6/7 本组广播，省略默认 `[7,7,7]`；配置不再强制广播 |
 | `row_on_cfg` | `false` | 可选布尔值，省略为 false；false 表示整个配置帧不发 VSYNC 和 ROW，true 保留配置帧 VSYNC 及配置完成后的扫描；普通帧照常发送 |
 | `pattern` | `"diagonal"` | 总宽 W 为 `chains×每颗有效通道数`。`col_x` 点亮指定列，范围 `0..W-1`，沿行按 `gray[1] → gray[0]` 渐变，行数=1 时取 `gray[1]`。`diagonal` 为正向斜线（默认），列 0→W-1 循环；`diagonal_rev` 为反向，列 W-1→0 循环，逐行灰度与正向相同。均支持两种锁存方式 |
-| `pattern_rshift` | `0` | 三种图案均按逻辑列号循环右移：原列 `x` 移到 `(x+n)%W`，可跨级联芯片，逐行灰度不变。`n` 为非负整数，`pattern_rshit` 是兼容写法 |
+| `pattern: "point_x_y"` | 例如 `"point_0_0"` | 只点亮第 `x` 列、第 `y` 扫描行，灰度取 `gray[1]`，其余像素为零。`x` 为 `0..chains*15-1`，`y` 为 `0..lines-1`（按最终配置的扫描行数）。支持两种锁存方式 |
+| `pattern_rshift` | `0` | 按逻辑列号循环右移：原列 `x` 移到 `(x+n)%W`，可跨级联芯片，行号和灰度不变。`n` 为非负整数，`pattern_rshit` 是兼容写法 |
 | `color` | `"rgb"` | 可选，`r`/`g`/`b` 分别仅亮红/绿/蓝；`rg`/`rb`/`gb` 亮对应两色；`rgb` 三色全亮。省略默认 `rgb`，非法值编译报错 |
 | `dclk_mhz` | `12.5` | 数值 1、3、6、10、12.5、20、25、26、28、30、31、32、33、34、35、40、45；1/3 为低速时序实验档，40/45 为超频实验档 |
 | `cfg_dclk_mhz` | `12.5` | 可选，配置块 DCLK MHz；省略跟随 `dclk_mhz`。正数且不高于 `dclk_mhz`，要求对称半周期和精确的 16.8 PIO 分频，分频不超过 65535 |
@@ -109,7 +110,7 @@ HDL 驱动使用 **PIO0/SM0，SM1 输出独立时钟副本**；dev/direct 只使
 驱动强度是 GPIO 输出能力档位，不是 ICND2069 的 LED 恒流设置；
 slew rate 控制上升/下降沿速度，不是多引脚时钟偏斜（skew）。
 
-顶层和 `repeat_latch` 内的未知字段均忽略，可用于注释、备用配置和调试记录。例如把 `repeat_latch` 改名为 `_repeat_latch` 即可关闭连续 latch 并保留原配置。`pattern` 为正式配置，仅接受 `col_x` / `diagonal` / `diagonal_rev`；旧 `line`、非法格式和越界列号会编译报错。`pattern_doc` / `_pattern` 仍是忽略的说明字段。文件仍需符合 JSON 语法，说明内容写成字段即可。
+顶层和 `repeat_latch` 内的未知字段均忽略，可用于注释、备用配置和调试记录。例如把 `repeat_latch` 改名为 `_repeat_latch` 即可关闭连续 latch 并保留原配置。`pattern` 为正式配置，仅接受 `point_x_y` / `col_x` / `diagonal` / `diagonal_rev`；旧 `line`、非法格式和越界坐标会编译报错。`pattern_doc` / `_pattern` 仍是忽略的说明字段。文件仍需符合 JSON 语法，说明内容写成字段即可。
 
 regs 模式的行数为 `(02h & 3Fh)+1`、组数为 `(03h & 7Fh)+1`；旧模式由 `lines/scan_repeats` 设置。每颗芯片协议通道数 `CHANNELS=16` 固定，有效 LED 列数 `LED_CHANNELS` 为 HDL/direct 15、dev 16，图像宽度为 `chains×LED_CHANNELS`。HDL/direct 的 OUT15 保留零灰度锁存槽，dev 的 OUT15 正常参与图案；协议按 OUT15→OUT0 发送。普通帧外部行周期由 `timing.row_period` 控制，PWM/PLL 不参与计算。图像大小、灰度长度、ROW 数和 DMA 缓冲随行数调整，修改后需重新编译烧录；组合参数仍需满足 512 KiB RAM 容量。
 
