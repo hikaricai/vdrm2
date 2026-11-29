@@ -279,9 +279,11 @@ pub const ROW_ON_CFG: bool = match option_env!("ICND2069_ROW_ON_CFG") {
 pub const TOTAL_CHANNELS: usize = LED_CHANNELS * CHAIN_COPIES;
 // Start with a cleared chain, send D15..D0, then move that word to the
 // selected chip. Clear enough clocks to flush the entire word out.
+#[cfg(not(target_os = "none"))]
 pub const fn latch_gray_dclks(row: usize) -> usize {
     16 * (1 + latch_chip(row))
 }
+#[cfg(not(target_os = "none"))]
 pub const fn latch_clear_dclks(row: usize) -> usize {
     16 * (CHAIN_COPIES - latch_chip(row))
 }
@@ -331,8 +333,11 @@ const fn shift_column(column: usize) -> usize {
     (column + PATTERN_RSHIFT) % TOTAL_CHANNELS
 }
 const fn diagonal_pixel(row: usize, reverse: bool) -> usize {
+    shift_column(diagonal_column(row, reverse))
+}
+const fn diagonal_column(row: usize, reverse: bool) -> usize {
     let column = row % TOTAL_CHANNELS;
-    shift_column(if reverse { TOTAL_CHANNELS - 1 - column } else { column })
+    if reverse { TOTAL_CHANNELS - 1 - column } else { column }
 }
 pub const fn latch_pixel(row: usize) -> usize {
     if DIAGONAL_LATCH { diagonal_pixel(row, REVERSE_DIAGONAL) } else { shift_column(TARGET_CHANNEL) }
@@ -340,6 +345,7 @@ pub const fn latch_pixel(row: usize) -> usize {
 pub const fn latch_target(row: usize) -> usize {
     latch_pixel(row) % LED_CHANNELS
 }
+#[cfg(not(target_os = "none"))]
 pub const fn latch_chip(row: usize) -> usize {
     latch_pixel(row) / LED_CHANNELS
 }
@@ -646,7 +652,12 @@ pub const DATA_ROW_DCLKS: usize = if SHORT_DATA {
 pub const DATA_PREFIX_DCLKS: usize = if SHORT_DATA { TRANSFER_DCLKS } else { 0 };
 // Every OUT0 row has 15 zero latches and an unlatched zero transfer
 // after its gray. Other rows have 14 zero repeats and a latched zero transfer.
-pub const LATCH_EXTRA_DCLKS: usize = {
+const LIVE_LAYOUT: bool = cfg!(target_os = "none") || option_env!("ICND2069_TEST_LIVE_LAYOUT").is_some();
+pub const LATCH_EXTRA_DCLKS: usize = if SHORT_DATA && LIVE_LAYOUT {
+    // A fixed OUT0 uses one extra repeat per row. Reserve enough for any
+    // live pattern and leave unused clocks as PARK after all gray latches.
+    ROWS * (REPEAT_LATCH_GAP + 1)
+} else {
     let mut clocks = 0;
     let mut row = 0;
     while SHORT_DATA && row < ROWS {
@@ -826,14 +837,27 @@ pub const NORMAL_LAYOUT: FrameLayout = FrameLayout::new(
 
 
 pub fn prepare_stored_frames(configuration: &mut [u32], normal: &mut [u32], image: &Frame) {
+    prepare_stored(configuration, normal, image, None);
+}
+
+pub fn prepare_live_frames(configuration: &mut [u32], normal: &mut [u32],
+                           pattern: Pattern, gray: [u16; 2], shift: usize) {
+    let shift = shift % TOTAL_CHANNELS;
+    let image = pattern_frame_shifted(pattern, gray, shift);
+    prepare_stored(configuration, normal, &image, Some((pattern, shift)));
+}
+
+fn prepare_stored(configuration: &mut [u32], normal: &mut [u32], image: &Frame,
+                  selection: Option<(Pattern, usize)>) {
     assert_eq!(configuration.len(), CONFIG_LAYOUT.stored());
     assert_eq!(normal.len(), NORMAL_LAYOUT.stored());
     if !TIMING_ENABLED {
-        prepare_frames(configuration, normal, image);
+        prepare_frames_with(configuration, normal, image, selection);
         return;
     }
     {
         let mut wave = Waveform::stored(configuration, CONFIG_LAYOUT, true);
+        wave.selection = selection;
         encode_wave(&mut wave, image, None);
     }
     configuration[CONFIG_END_WORDS..CONFIG_END_WORDS + CFG_POST_CLR_DCLKS].fill(PARK);
@@ -844,6 +868,7 @@ pub fn prepare_stored_frames(configuration: &mut [u32], normal: &mut [u32], imag
         for word in configuration { *word &= !ROW; }
     }
     let mut wave = Waveform::stored(normal, NORMAL_LAYOUT, false);
+    wave.selection = selection;
     encode_normal(&mut wave, image);
     select_cpld(&mut normal[..CPLD_SELECT_DCLKS], CPLD_ADDRESSES);
 }
@@ -851,7 +876,7 @@ pub fn prepare_stored_frames(configuration: &mut [u32], normal: &mut [u32], imag
 fn encode_normal(wave: &mut Waveform<'_>, image: &Frame) {
     wave.hold(PARK, NORMAL_DATA_START);
     encode_gray(wave, image, TIMING_GRAY_WORD_GAP, TIMING_GRAY_ROW_GAP);
-    assert_eq!(wave.clocks, NORMAL_DATA_END);
+    assert!(wave.clocks == NORMAL_DATA_END || LIVE_LAYOUT && wave.clocks < NORMAL_DATA_END);
     wave.hold(PARK, NORMAL_FRAME_DCLKS - wave.clocks);
     // VSYNC, EN_OP and DATA_LATCH share LE. Requested overlaps merge on the pin.
     for t in SYNC_START..SYNC_START + VSYNC {
@@ -877,12 +902,20 @@ pub const CONFIG_ROW_RUN_COUNT: usize = if ROW_ON_CFG { 0 } else { ROW_RUN_COUNT
 pub const VSYNC_FALL: usize = 16;
 /// Build the exact DMA buffers, using each bank's destination for both
 /// configuration and gray data, with the fast zero flush between blocks.
+#[cfg(not(target_os = "none"))]
 pub fn prepare_frames(configuration: &mut [u32], normal: &mut [u32], image: &Frame) {
+    prepare_frames_with(configuration, normal, image, None);
+}
+fn prepare_frames_with(configuration: &mut [u32], normal: &mut [u32], image: &Frame,
+                       selection: Option<(Pattern, usize)>) {
     assert_eq!(configuration.len(), FRAME_WORDS + CFG_POST_CLR_DCLKS);
     assert_eq!(normal.len(), NORMAL_FRAME_DCLKS);
-    encode_frame(&mut configuration[..FRAME_WORDS], image);
+    let mut wave = Waveform::new(&mut configuration[..FRAME_WORDS]);
+    wave.selection = selection;
+    encode_wave(&mut wave, image, None);
     if TIMING_ENABLED {
         let mut wave = Waveform::new(normal);
+        wave.selection = selection;
         encode_normal(&mut wave, image);
     } else {
         normal[..COMMON_PREFIX_WORDS].copy_from_slice(&configuration[..COMMON_PREFIX_WORDS]);
@@ -967,17 +1000,18 @@ pub struct Waveform<'a> {
     clocks: usize,
     layout: Option<FrameLayout>,
     config_shift: bool,
+    selection: Option<(Pattern, usize)>,
 }
 impl<'a> Waveform<'a> {
     pub fn new(words: &'a mut [u32]) -> Self {
-        Self { words, tail: &mut [], clocks: 0, layout: None, config_shift: false }
+        Self { words, tail: &mut [], clocks: 0, layout: None, config_shift: false, selection: None }
     }
     fn stored(words: &'a mut [u32], layout: FrameLayout, config_shift: bool) -> Self {
-        Self { words, tail: &mut [], clocks: 0, layout: Some(layout), config_shift }
+        Self { words, tail: &mut [], clocks: 0, layout: Some(layout), config_shift, selection: None }
     }
     #[cfg(not(target_os = "none"))]
     pub fn split(words: &'a mut [u32], tail: &'a mut [u32]) -> Self {
-        Self { words, tail, clocks: 0, layout: None, config_shift: false }
+        Self { words, tail, clocks: 0, layout: None, config_shift: false, selection: None }
     }
     fn word_mut(&mut self, index: usize) -> &mut u32 {
         let index = if self.config_shift && index >= CONFIG_END_WORDS {
@@ -1011,16 +1045,16 @@ impl<'a> Waveform<'a> {
         self.shift_config_rgb([value; 3], gap);
     }
     // Requires a zeroed shift chain before every gray transfer.
-    fn shift_latch_gray(&mut self, value: u16, row: usize) {
-        let clocks = latch_gray_dclks(row);
+    fn shift_latch_gray(&mut self, value: u16, chip: usize) {
+        let clocks = 16 * (1 + chip);
         for t in 0..clocks {
             let data = if t < 16 && value & (1 << (15 - t)) != 0 { GRAY_SIN } else { 0 };
             let latch = if t + 1 == clocks { LE } else { 0 };
             self.sample(PARK | data | latch);
         }
     }
-    fn clear_latch_gray(&mut self, row: usize, latch: bool) {
-        self.hold(PARK, latch_clear_dclks(row) - 1);
+    fn clear_latch_gray(&mut self, chip: usize, latch: bool) {
+        self.hold(PARK, 16 * (CHAIN_COPIES - chip) - 1);
         self.sample(PARK | if latch { LE } else { 0 });
     }
     fn shift_pixels(&mut self, values: &[u16; TOTAL_CHANNELS], out: usize, gap: usize) {
@@ -1080,6 +1114,17 @@ pub enum Pattern {
     Point(usize, usize),
     Normal,
 }
+impl Pattern {
+    fn column(self, row: usize, shift: usize) -> usize {
+        let column = match self {
+            Self::Diagonal => diagonal_column(row, false),
+            Self::DiagonalReverse => diagonal_column(row, true),
+            Self::Column(x) | Self::Point(x, _) => x,
+            Self::Normal => unreachable!(),
+        };
+        (column + shift) % TOTAL_CHANNELS
+    }
+}
 
 /// Logical row/channel masks; only SIN data changes, never scan timing.
 #[cfg(not(target_os = "none"))]
@@ -1095,6 +1140,9 @@ pub fn pattern_frame(pattern: Pattern, gray: u16) -> Frame {
 /// Column = chip * LED_CHANNELS + OUT; chip 0 is nearest the MCU.
 /// Integer interpolation rounds to the nearest gray and preserves endpoints.
 pub fn pattern_frame_range(pattern: Pattern, gray: [u16; 2]) -> Frame {
+    pattern_frame_shifted(pattern, gray, PATTERN_RSHIFT)
+}
+fn pattern_frame_shifted(pattern: Pattern, gray: [u16; 2], shift: usize) -> Frame {
     match pattern {
         Pattern::Column(column) => assert!(column < TOTAL_CHANNELS),
         Pattern::Point(x, y) => assert!(x < CHAIN_COPIES * 15 && y < ROWS),
@@ -1104,21 +1152,15 @@ pub fn pattern_frame_range(pattern: Pattern, gray: [u16; 2]) -> Frame {
     for (row, values) in frame.iter_mut().enumerate() {
         for (out, value) in values.iter_mut().enumerate() {
             let (position, last) = match pattern {
-                Pattern::Diagonal | Pattern::DiagonalReverse => {
+                Pattern::Diagonal | Pattern::DiagonalReverse | Pattern::Column(_) => {
                     // One nonzero-capable channel per row permits zero repeats.
-                    if out != diagonal_pixel(row, matches!(pattern, Pattern::DiagonalReverse)) {
+                    if out != pattern.column(row, shift) {
                         continue;
                     }
                     (ROWS - 1 - row, ROWS - 1)
                 }
-                Pattern::Column(column) => {
-                    if out != shift_column(column) {
-                        continue;
-                    }
-                    (ROWS - 1 - row, ROWS - 1)
-                }
-                Pattern::Point(x, y) => {
-                    if row == y && out == shift_column(x) {
+                Pattern::Point(_, y) => {
+                    if row == y && out == pattern.column(row, shift) {
                         *value = gray[1];
                     }
                     continue;
@@ -1143,10 +1185,12 @@ pub fn pattern_frame_range(pattern: Pattern, gray: [u16; 2]) -> Frame {
     frame
 }
 
+#[cfg(not(target_os = "none"))]
 pub fn encode_frame(words: &mut [u32], frame: &Frame) -> usize {
     encode_with_config(words, frame, None)
 }
 
+#[cfg(not(target_os = "none"))]
 pub fn encode_with_config(words: &mut [u32], frame: &Frame, rotating: Option<[u16; 3]>) -> usize {
     assert_eq!(words.len(), FRAME_WORDS);
     let mut wave = Waveform::new(words);
@@ -1198,8 +1242,8 @@ fn encode_wave(wave: &mut Waveform<'_>, frame: &Frame, rotating: Option<[u16; 3]
     wave.hold(PARK, CFG_POST_CLR_DCLKS + DATA_PREFIX_DCLKS);
     encode_gray(wave, frame, 0, 1);
     if rotating.is_none() {
-        assert_eq!(wave.clocks, DATA_PAYLOAD_END);
-        wave.hold(PARK, DATA_END - DATA_PAYLOAD_END);
+        assert!(wave.clocks == DATA_PAYLOAD_END || LIVE_LAYOUT && wave.clocks < DATA_PAYLOAD_END);
+        wave.hold(PARK, DATA_END - wave.clocks);
         assert_eq!(wave.clocks, DATA_END);
     }
     wave.hold(PARK, FRAME_DCLKS - wave.clocks);
@@ -1210,15 +1254,18 @@ fn encode_wave(wave: &mut Waveform<'_>, frame: &Frame, rotating: Option<[u16; 3]
 fn encode_gray(wave: &mut Waveform<'_>, frame: &Frame, word_gap: usize, row_gap: usize) {
     for (row, values) in frame.iter().enumerate() {
         if SHORT_DATA {
-            let target = latch_target(row);
-            for (pixel, &value) in values.iter().enumerate() {
-                assert!(pixel == latch_pixel(row) || value == 0);
+            let pixel = wave.selection.map_or_else(|| latch_pixel(row),
+                |(pattern, shift)| pattern.column(row, shift));
+            let target = pixel % LED_CHANNELS;
+            let chip = pixel / LED_CHANNELS;
+            for (column, &value) in values.iter().enumerate() {
+                assert!(column == pixel || value == 0);
             }
             for out in (0..CHANNELS).rev() {
                 if out == target {
-                    wave.shift_latch_gray(values[latch_pixel(row)], row);
+                    wave.shift_latch_gray(values[pixel], chip);
                 } else if out + 1 == target {
-                    wave.clear_latch_gray(row, true);
+                    wave.clear_latch_gray(chip, true);
                 } else {
                     // SIN stays zero, so the cleared register remains zero.
                     wave.hold(PARK, REPEAT_LATCH_GAP);
@@ -1228,7 +1275,7 @@ fn encode_gray(wave: &mut Waveform<'_>, frame: &Frame, word_gap: usize, row_gap:
             if target == 0 {
                 // No channel remains in this row: clear without a latch,
                 // so the next row starts with zero in the shift register.
-                wave.clear_latch_gray(row, false);
+                wave.clear_latch_gray(chip, false);
             }
         } else {
             for out in (0..CHANNELS).rev() {

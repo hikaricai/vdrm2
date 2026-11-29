@@ -42,7 +42,7 @@ with tempfile.TemporaryDirectory(prefix="icnd2069-timing-check-") as temp:
                 fields[key] = value
         return clean_env | fields
 
-    def check(settings):
+    def check(settings, live=None):
         # Scenario overrides use physical geometry; raw mode expresses them
         # through 02/03 instead of re-enabling automatic register overrides.
         if "regs" in settings:
@@ -56,6 +56,8 @@ with tempfile.TemporaryDirectory(prefix="icnd2069-timing-check-") as temp:
                     settings.get("regs_high_level", {}).pop(key, None)
             settings.pop("keep_scan_time", None)
         env = build_env(settings)
+        if live:
+            env |= {"ICND2069_TEST_LIVE_LAYOUT": "1", "TEST_LIVE_POINT": live}
         run(["rustc", "--edition=2021", "-O", str(ROOT / "tools/check_timing.rs"),
              "-o", binary], env=env)
         print(run([binary], env=env).strip(), flush=True)
@@ -101,6 +103,9 @@ with tempfile.TemporaryDirectory(prefix="icnd2069-timing-check-") as temp:
     kept = {k: v for k, v in current.items() if k not in ("regs", "regs_high_level")}
     check(kept | {"timing": altered, "scan_repeats": 1, "keep_scan_time": True, "disable_rt5990": True})
     check(full | {"lines": 1, "scan_repeats": 1, "pattern": "point_0_0"})
+    for settings in (current, full):
+        check(settings | {"board": "direct", "chains": 2, "lines": 16, "pattern": "diagonal"},
+              live="29 15 1")
 
     # Experimental timings are generated without enforcing protocol ordering.
     for overrides in [

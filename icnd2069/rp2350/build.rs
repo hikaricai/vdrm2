@@ -1,4 +1,5 @@
 use serde::Deserialize;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::{env, fs, path::PathBuf};
 
 #[derive(Deserialize)]
@@ -277,6 +278,20 @@ fn main() {
 
     let path = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("config.json");
     let json = fs::read_to_string(&path).expect("cannot read config.json");
+    let mut fixed: serde_json::Value = serde_json::from_str(&json).expect("invalid config.json");
+    fn strip_notes(value: &mut serde_json::Value) {
+        if let Some(fields) = value.as_object_mut() {
+            fields.retain(|key, _| !key.starts_with('_') && !key.ends_with("_doc"));
+            fields.values_mut().for_each(strip_notes);
+        }
+    }
+    strip_notes(&mut fixed);
+    for key in ["pattern", "pattern_rshift", "pattern_rshit", "gray"] {
+        fixed.as_object_mut().unwrap().remove(key);
+    }
+    let mut hash = DefaultHasher::new();
+    fixed.to_string().hash(&mut hash);
+    let fixed_id = hash.finish();
     let mut config: Config = serde_json::from_str(&json).expect("invalid config.json");
     assert!(config.regs_high_level.is_none() || config.regs.is_some(),
         "config.json: regs_high_level requires regs");
@@ -491,12 +506,23 @@ fn main() {
     println!("cargo:rustc-env=ICND2069_REPEAT_LATCH_GAP={latch_gap}");
     println!("cargo:rustc-env=ICND2069_TARGET_CHANNEL={target_channel}");
     println!("cargo:rustc-env=ICND2069_TARGET_ROW={target_row}");
+    let kind = match pattern_kind {
+        "diagonal" => 0, "diagonal_rev" => 1, "col" => 2, "point" => 3,
+        _ => unreachable!(),
+    };
+    fs::write(out.join("live_config.json"), serde_json::json!({
+        "fixed": fixed,
+        "id": [fixed_id as u32, (fixed_id >> 32) as u32],
+        "words": [kind, target_channel as u32, target_row as u32, config.pattern_rshift,
+                  u32::from(gray[0]) | (u32::from(gray[1]) << 16)],
+    }).to_string()).unwrap();
     fs::write(
         out.join("pattern_config.rs"),
         format!(
             "const PATTERN: protocol::Pattern = protocol::Pattern::{pattern_variant};\n\
              const PATTERN_NAME: &str = \"{pattern_name}\";\n\
-             const GRAY_RANGE: [u16; 2] = {gray:?};\n"
+             const GRAY_RANGE: [u16; 2] = {gray:?};\n\
+             const LIVE_CONFIG_ID: [u32; 2] = [{}, {}];\n", fixed_id as u32, (fixed_id >> 32) as u32
         ),
     ).unwrap();
 }

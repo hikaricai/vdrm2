@@ -94,7 +94,7 @@
     "color": "rgb",
     "pattern_doc": "hdl/direct每颗15列（OUT15写零），dev每颗16列；总宽W=chains×每颗列数。point_x_y：只点亮第x列、第y扫描行，x=0..chains*15-1，y=0..lines-1，灰度取gray[1]。col_x：第x列，范围0..W-1；diagonal：列0→W-1循环（默认）；diagonal_rev：列W-1→0循环。列和斜线图案沿扫描行从gray[1]渐变到gray[0]。均支持pattern_rshift和repeat_latch。",
     "_pattern": "diagonal还有有列拖影 在30m还会空点 diagonal_revh会好很多",
-    "pattern": "point_12_12",
+    "pattern": "point_0_0",
     "pattern_rshift": 0,
     "_cfg_dclk_mhz": "20m下亮度很高 30m亮度不行 12.5m下几乎没有任何画面异常",
     "cfg_dclk_mhz": 30,

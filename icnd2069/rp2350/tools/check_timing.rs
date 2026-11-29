@@ -9,11 +9,28 @@ fn setting(name: &str) -> usize {
 }
 
 fn main() {
-    let pattern = if let Some(row) = POINT_ROW { Pattern::Point(TARGET_CHANNEL, row) }
+    let initial = if let Some(row) = POINT_ROW { Pattern::Point(TARGET_CHANNEL, row) }
         else if COLUMN_PATTERN { Pattern::Column(TARGET_CHANNEL) }
         else if REVERSE_DIAGONAL { Pattern::DiagonalReverse } else { Pattern::Diagonal };
-    let image = pattern_frame_range(pattern, [0xffff, 0x8021]);
-    let shift: usize = option_env!("ICND2069_PATTERN_RSHIFT").unwrap_or("0").parse().unwrap();
+    let range = [0xffff, 0x8021];
+    let initial_image = pattern_frame_range(initial, range);
+    let mut stored_config = vec![0; CONFIG_LAYOUT.stored()];
+    let mut stored_normal = vec![0; NORMAL_LAYOUT.stored()];
+    prepare_stored_frames(&mut stored_config, &mut stored_normal, &initial_image);
+    let live = std::env::var("TEST_LIVE_POINT").ok().map(|point| {
+        let values: Vec<usize> = point.split_whitespace().map(|v| v.parse().unwrap()).collect();
+        (Pattern::Point(values[0], values[1]), values[2])
+    });
+    let (pattern, shift) = live.unwrap_or_else(|| (initial,
+        option_env!("ICND2069_PATTERN_RSHIFT").unwrap_or("0").parse().unwrap()));
+    let image = if live.is_some() {
+        prepare_live_frames(&mut stored_config, &mut stored_normal, pattern, range, shift);
+        let mut expected = [[0; TOTAL_CHANNELS]; ROWS];
+        if let Pattern::Point(x, y) = pattern {
+            expected[y][(x + shift) % TOTAL_CHANNELS] = range[1];
+        }
+        expected
+    } else { initial_image };
     for (row, values) in image.iter().enumerate() {
         let column = match pattern {
             Pattern::Column(column) | Pattern::Point(column, _) => column,
@@ -33,18 +50,21 @@ fn main() {
     }
     let mut config = vec![0; FRAME_WORDS + CFG_POST_CLR_DCLKS];
     let mut normal = vec![0; NORMAL_FRAME_DCLKS];
-    prepare_frames(&mut config, &mut normal, &image);
-    let mut stored_config = vec![0; CONFIG_LAYOUT.stored()];
-    let mut stored_normal = vec![0; NORMAL_LAYOUT.stored()];
-    prepare_stored_frames(&mut stored_config, &mut stored_normal, &image);
+    if live.is_none() {
+        prepare_frames(&mut config, &mut normal, &image);
+    }
     for (layout, stored, flat) in [
-        (CONFIG_LAYOUT, &stored_config, &config),
-        (NORMAL_LAYOUT, &stored_normal, &normal),
+        (CONFIG_LAYOUT, &stored_config, &mut config),
+        (NORMAL_LAYOUT, &stored_normal, &mut normal),
     ] {
         let mut clock = 0;
         for range in layout.ranges(0, layout.total) {
             for word in &stored[range] {
-                assert_eq!(*word, flat[clock], "stored DMA differs at DCLK {clock}");
+                if live.is_some() {
+                    flat[clock] = *word;
+                } else {
+                    assert_eq!(*word, flat[clock], "stored DMA differs at DCLK {clock}");
+                }
                 clock += 1;
             }
         }
@@ -143,8 +163,11 @@ fn main() {
     // Short mode's first transfer may be a repeated zero or a full gray word.
     // The first source bit is anchored even when all leading SIN values are zero.
     if SHORT_DATA {
-        let expected_first = if latch_target(0) == 15 {
-            start + 16 * (1 + latch_chip(0))
+        let first_pixel = if let Some((Pattern::Point(x, _), shift)) = live {
+            (x + shift) % TOTAL_CHANNELS
+        } else { latch_pixel(0) };
+        let expected_first = if first_pixel % LED_CHANNELS == 15 {
+            start + 16 * (1 + first_pixel / LED_CHANNELS)
         } else {
             start + REPEAT_LATCH_GAP + 1
         };

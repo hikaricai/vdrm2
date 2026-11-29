@@ -3,6 +3,7 @@
 
 mod driver;
 mod dclk_program;
+mod live;
 mod protocol;
 mod scheduler;
 include!(concat!(env!("OUT_DIR"), "/pattern_config.rs"));
@@ -64,10 +65,6 @@ async fn main(_spawner: Spawner) {
     let configuration = CONFIG_FRAME.take();
     let normal = NORMAL_FRAME.take();
     protocol::prepare_stored_frames(configuration, normal, &protocol::pattern_frame_range(PATTERN, GRAY_RANGE));
-    let slow = driver::Transfer::new(configuration, protocol::CONFIG_LAYOUT, 0..protocol::CONFIG_END_WORDS);
-    let fast = driver::Transfer::new(configuration, protocol::CONFIG_LAYOUT,
-        protocol::CONFIG_END_WORDS..protocol::CONFIG_LAYOUT.total);
-    let display = driver::Transfer::new(normal, protocol::NORMAL_LAYOUT, 0..protocol::NORMAL_FRAME_DCLKS);
     rtt_target::rprintln!("ICND2069 board={}: PIO SM0 + DMA0/1, SM1 clock copy={}; continuous idle-zero clocks",
         protocol::BOARD, protocol::HDL_BOARD);
     rtt_target::rprintln!("chains={}, cfg_chains={}, lines={}, scan_repeats={}, row_on_cfg={}",
@@ -137,48 +134,64 @@ async fn main(_spawner: Spawner) {
     let mut previous_normal = false;
     let mut normal_frames = 0u64;
     let mut normal_ticks = 0u64;
+    let mut applied = 0;
+    live::start(LIVE_CONFIG_ID);
     loop {
-        // One timestamp per frame. Account the preceding complete frame,
-        // including software gaps, only when it was not a configuration frame.
-        let start = Instant::now();
-        if previous_normal {
-            normal_frames += 1;
-            normal_ticks += start.duration_since(previous_start).as_ticks();
-        }
-        previous_start = start;
-        let report_elapsed = start.duration_since(report);
-        if report_elapsed.as_secs() >= 5 {
-            #[cfg(feature = "dma-diagnostics")]
-            driver::diagnose_rtt_mode();
-            let average_fps = fps_x100(embassy_time::TICK_HZ,
-                u64::from(frames.wrapping_sub(report_frames)), report_elapsed.as_ticks());
-            if normal_frames != 0 && normal_ticks != 0 {
-                let normal_fps = fps_x100(embassy_time::TICK_HZ, normal_frames, normal_ticks);
-                rtt_target::rprintln!(
-                    "measured FPS: normal={}.{:02} (config frames excluded), avg={}.{:02}, frames={}",
-                    normal_fps / 100, normal_fps % 100,
-                    average_fps / 100, average_fps % 100, frames,
-                );
-            } else {
-                rtt_target::rprintln!(
-                    "measured FPS: normal=N/A (no normal frames), avg={}.{:02}, frames={}",
-                    average_fps / 100, average_fps % 100, frames,
-                );
+        let slow = driver::Transfer::new(configuration, protocol::CONFIG_LAYOUT, 0..protocol::CONFIG_END_WORDS);
+        let fast = driver::Transfer::new(configuration, protocol::CONFIG_LAYOUT,
+            protocol::CONFIG_END_WORDS..protocol::CONFIG_LAYOUT.total);
+        let display = driver::Transfer::new(normal, protocol::NORMAL_LAYOUT, 0..protocol::NORMAL_FRAME_DCLKS);
+        let update = loop {
+            // Account the preceding frame and software gaps when it was normal.
+            let start = Instant::now();
+            if previous_normal {
+                normal_frames += 1;
+                normal_ticks += start.duration_since(previous_start).as_ticks();
             }
-            normal_frames = 0;
-            normal_ticks = 0;
-            report_frames = frames;
-            report = start;
-            led.toggle();
-        }
-        let configure = cursor.next().0;
-        previous_normal = !configure;
-        if configure {
-            driver.send(&slow, true);
-            driver.send(&fast, false);
-        } else {
-            driver.send(&display, false);
-        }
-        frames = frames.wrapping_add(1);
+            previous_start = start;
+            let report_elapsed = start.duration_since(report);
+            if report_elapsed.as_secs() >= 5 {
+                #[cfg(feature = "dma-diagnostics")]
+                driver::diagnose_rtt_mode();
+                let average_fps = fps_x100(embassy_time::TICK_HZ,
+                    u64::from(frames.wrapping_sub(report_frames)), report_elapsed.as_ticks());
+                if normal_frames != 0 && normal_ticks != 0 {
+                    let normal_fps = fps_x100(embassy_time::TICK_HZ, normal_frames, normal_ticks);
+                    rtt_target::rprintln!(
+                        "measured FPS: normal={}.{:02} (config frames excluded), avg={}.{:02}, frames={}",
+                        normal_fps / 100, normal_fps % 100,
+                        average_fps / 100, average_fps % 100, frames,
+                    );
+                } else {
+                    rtt_target::rprintln!(
+                        "measured FPS: normal=N/A (no normal frames), avg={}.{:02}, frames={}",
+                        average_fps / 100, average_fps % 100, frames,
+                    );
+                }
+                normal_frames = 0;
+                normal_ticks = 0;
+                report_frames = frames;
+                report = start;
+                led.toggle();
+            }
+            let configure = cursor.next().0;
+            previous_normal = !configure;
+            if configure {
+                driver.send(&slow, true);
+                driver.send(&fast, false);
+            } else {
+                driver.send(&display, false);
+            }
+            frames = frames.wrapping_add(1);
+            if let Some(update) = live::pending(applied) {
+                break update;
+            }
+        };
+        // send() has finished both DMA channels. Reuse the same buffers;
+        // PIO can finish any queued words while no DMA reads the buffers.
+        protocol::prepare_live_frames(configuration, normal, update.pattern, update.gray, update.shift);
+        previous_normal = false;
+        applied = update.sequence;
+        live::acknowledge(applied);
     }
 }
