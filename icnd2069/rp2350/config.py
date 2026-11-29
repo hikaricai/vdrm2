@@ -70,7 +70,7 @@ timing = dict(
 
 # RT5990 外部行驱动：直接移动或消隐 RP2350 引脚信号，可热更新。
 line_shit = 0                        # RT5990 整体移多少行；负数提前
-rt5990_shift = 16                    # DIN/LCK/BK 整体移多少 DCLK；负数提前
+rt5990_shift = 8                    # DIN/LCK/BK 整体移多少 DCLK；负数提前
 rt5990_bk_high = 8                   # BK 持续消隐的 DCLK 数；只移动下降沿
 disable_rt5990 = False               # True：BK 保持消隐，DIN/LCK 为低
 
