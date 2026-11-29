@@ -94,7 +94,7 @@
     "color": "rgb",
     "pattern_doc": "hdl/direct每颗15列（OUT15写零），dev每颗16列；总宽W=chains×每颗列数。point_x_y：只点亮第x列、第y扫描行，x=0..chains*15-1，y=0..lines-1，灰度取gray[1]。col_x：第x列，范围0..W-1；diagonal：列0→W-1循环（默认）；diagonal_rev：列W-1→0循环。列和斜线图案沿扫描行从gray[1]渐变到gray[0]。均支持pattern_rshift和repeat_latch。",
     "_pattern": "diagonal还有有列拖影 在30m还会空点 diagonal_revh会好很多",
-    "pattern": "point_0_0",
+    "pattern": "point_8_8",
     "pattern_rshift": 0,
     "_cfg_dclk_mhz": "20m下亮度很高 30m亮度不行 12.5m下几乎没有任何画面异常",
     "cfg_dclk_mhz": 30,
@@ -106,5 +106,5 @@
     },
     "_board": "hdl（默认）：现有CPLD板，2颗×15列；dev：debug-devboard接线，SIN/LE/DCLK/ROW=GP13/10/15/22，DIN/LCK/BK=GP20/16/18，单SIN使用R配置、每颗16列；direct：debug16-uniform255接线，四组RGB=GP5/4/3、11/10/9、2/1/0、8/7/6，DCLK/LE/ROW=GP19/18/13，DIN/LCK/BK=GP17/16/15，每颗15列。dev/direct无CPLD和DCLK2。board不覆盖行数/级联；参考单颗16×16 dev板用regs.0x02=0x0F、chains=1、cfg_chains=1。",
     "board": "direct",
-    "gray": "0xff,0xff"
+    "gray": "0xffff,0xffff"
 }

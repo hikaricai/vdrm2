@@ -135,6 +135,8 @@ async fn main(_spawner: Spawner) {
     let mut normal_frames = 0u64;
     let mut normal_ticks = 0u64;
     let mut applied = 0;
+    let mut registers = *protocol::REGISTERS;
+    let mut config_update = None;
     live::start(LIVE_CONFIG_ID);
     loop {
         let slow = driver::Transfer::new(configuration, protocol::CONFIG_LAYOUT, 0..protocol::CONFIG_END_WORDS);
@@ -174,7 +176,7 @@ async fn main(_spawner: Spawner) {
                 report = start;
                 led.toggle();
             }
-            let configure = cursor.next().0;
+            let configure = cursor.next().0 || config_update.is_some();
             previous_normal = !configure;
             if configure {
                 driver.send(&slow, true);
@@ -183,15 +185,24 @@ async fn main(_spawner: Spawner) {
                 driver.send(&display, false);
             }
             frames = frames.wrapping_add(1);
+            if let Some(sequence) = config_update.take() {
+                live::acknowledge(sequence);
+            }
             if let Some(update) = live::pending(applied) {
                 break update;
             }
         };
         // send() has finished both DMA channels. Reuse the same buffers;
         // PIO can finish any queued words while no DMA reads the buffers.
-        protocol::prepare_live_frames(configuration, normal, update.pattern, update.gray, update.shift);
+        protocol::prepare_live_frames(configuration, normal, update.pattern, update.gray, update.shift,
+            &update.registers);
         previous_normal = false;
         applied = update.sequence;
-        live::acknowledge(applied);
+        if registers != update.registers {
+            registers = update.registers;
+            config_update = Some(applied);
+        } else {
+            live::acknowledge(applied);
+        }
     }
 }

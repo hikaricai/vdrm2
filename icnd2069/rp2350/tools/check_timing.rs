@@ -23,8 +23,17 @@ fn main() {
     });
     let (pattern, shift) = live.unwrap_or_else(|| (initial,
         option_env!("ICND2069_PATTERN_RSHIFT").unwrap_or("0").parse().unwrap()));
+    let mut live_regs = *REGISTERS;
     let image = if live.is_some() {
-        prepare_live_frames(&mut stored_config, &mut stored_normal, pattern, range, shift);
+        for (address, rgb) in &mut live_regs {
+            match *address {
+                0x05 => *rgb = [9; 3],
+                0x07 | 0x08 => *rgb = [33; 3],
+                0x19 => *rgb = [0x21, 0x82, 0xa3],
+                _ => {}
+            }
+        }
+        prepare_live_frames(&mut stored_config, &mut stored_normal, pattern, range, shift, &live_regs);
         let mut expected = [[0; TOTAL_CHANNELS]; ROWS];
         if let Pattern::Point(x, y) = pattern {
             expected[y][(x + shift) % TOTAL_CHANNELS] = range[1];
@@ -74,6 +83,31 @@ fn main() {
         (config.len() + normal.len()) * 4,
         (stored_config.len() + stored_normal.len()) * 4,
         CONFIG_LAYOUT.repeats, NORMAL_LAYOUT.repeats);
+    if live.is_some() {
+        let mut writes = Vec::new();
+        let mut words = [0u16; 3];
+        let mut high = 0;
+        for &pins in &config[..CONFIG_END_WORDS] {
+            if pins & LE == 0 {
+                if high == WR_CFG {
+                    writes.push(words);
+                }
+                high = 0;
+            } else {
+                high += 1;
+            }
+            for (word, mask) in words.iter_mut().zip(RGB_SIN) {
+                *word = (*word << 1) | u16::from(pins & mask != 0);
+            }
+        }
+        assert_eq!(writes.len(), CONFIG_WRITES);
+        assert_eq!(writes[..2], [[0x00aa; 3], [0x01aa; 3]]);
+        for ((addr, rgb), written) in live_regs.iter().zip(&writes[2..]) {
+            assert_eq!(*written, rgb.map(|v| u16::from_be_bytes([*addr, v])));
+        }
+        assert_eq!(writes[writes.len()-2..], [[0x0055; 3], [0x0155; 3]]);
+        println!("PASS live register configuration: unlock, 45 RGB writes, lock");
+    }
     assert!(config[CONFIG_COMMAND_START..CONFIG_COMMAND_START + EN_OP]
         .iter().all(|word| word & LE != 0));
     let en = match std::env::var("ICND2069_TIMING_EN_START").unwrap().as_str() {

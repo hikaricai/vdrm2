@@ -286,16 +286,14 @@ fn main() {
         }
     }
     strip_notes(&mut fixed);
-    for key in ["pattern", "pattern_rshift", "pattern_rshit", "gray"] {
+    for key in ["pattern", "pattern_rshift", "pattern_rshit", "gray", "regs", "regs_high_level"] {
         fixed.as_object_mut().unwrap().remove(key);
     }
-    let mut hash = DefaultHasher::new();
-    fixed.to_string().hash(&mut hash);
-    let fixed_id = hash.finish();
     let mut config: Config = serde_json::from_str(&json).expect("invalid config.json");
     assert!(config.regs_high_level.is_none() || config.regs.is_some(),
         "config.json: regs_high_level requires regs");
     let mut raw_regs = String::new();
+    let mut live_regs = [0u32; 45];
     if let Some(regs) = &config.regs {
         let fields: serde_json::Value = serde_json::from_str(&json).unwrap();
         for key in ["lines", "scan_repeats", "gclk_mhz", "pwm_width", "keep_scan_time"] {
@@ -325,10 +323,11 @@ fn main() {
         if let Some(overrides) = &config.regs_high_level {
             overrides.apply(&mut values);
         }
-        for addr in (0x02..=0x22).chain(0x70..=0x74).chain(0xf0..=0xf5).chain([0x23]) {
+        for (i, addr) in (0x02..=0x22).chain(0x70..=0x74).chain(0xf0..=0xf5).chain([0x23]).enumerate() {
             let rgb = values.get(&addr)
                 .unwrap_or_else(|| panic!("config.json: missing register 0x{addr:02X}"));
             raw_regs.push_str(&format!("{addr:02X}{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2]));
+            live_regs[i] = u32::from_be_bytes([addr, rgb[0], rgb[1], rgb[2]]);
         }
         for addr in [0x02, 0x03] {
             let rgb = values[&addr];
@@ -337,7 +336,12 @@ fn main() {
         }
         config.lines = (values[&0x02][0] & 0x3f) + 1;
         config.scan_repeats = (values[&0x03][0] & 0x7f) + 1;
+        fixed["regs.lines (02h)"] = config.lines.into();
+        fixed["regs.scan_repeats (03h)"] = config.scan_repeats.into();
     }
+    let mut hash = DefaultHasher::new();
+    fixed.to_string().hash(&mut hash);
+    let fixed_id = hash.finish();
     println!("cargo:rustc-env=ICND2069_REGS={raw_regs}");
     println!("cargo:rustc-env=ICND2069_TIMING={}", u8::from(config.timing.is_some()));
     // Emit all fields even when absent, so shell exports cannot change JSON.
@@ -510,11 +514,13 @@ fn main() {
         "diagonal" => 0, "diagonal_rev" => 1, "col" => 2, "point" => 3,
         _ => unreachable!(),
     };
+    let words: Vec<u32> = [kind, target_channel as u32, target_row as u32, config.pattern_rshift,
+        u32::from(gray[0]) | (u32::from(gray[1]) << 16)].into_iter().chain(live_regs).collect();
     fs::write(out.join("live_config.json"), serde_json::json!({
+        "abi": 2,
         "fixed": fixed,
         "id": [fixed_id as u32, (fixed_id >> 32) as u32],
-        "words": [kind, target_channel as u32, target_row as u32, config.pattern_rshift,
-                  u32::from(gray[0]) | (u32::from(gray[1]) << 16)],
+        "words": words,
     }).to_string()).unwrap();
     fs::write(
         out.join("pattern_config.rs"),

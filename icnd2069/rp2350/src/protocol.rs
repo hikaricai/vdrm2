@@ -491,7 +491,8 @@ pub const PRE_ACT: usize = 14;
 // Legacy configurations derive row/group/PLL/PWM; raw regs replace all 45 values.
 // 00/01 are access controls, sent outside this list to keep the whole batch
 // unlocked. The reference rotation includes them but they are not payload.
-const LEGACY_REGISTERS: [(u8, [u8; 3]); 45] = [
+pub type RegisterTable = [(u8, [u8; 3]); 45];
+const LEGACY_REGISTERS: RegisterTable = [
     (0x02, [(ROWS - 1) as u8; 3]),
     (0x03, [(GROUPS - 1) as u8; 3]),
     (0x04, [PLL_M; 3]),
@@ -551,7 +552,7 @@ const fn hex_nibble(value: u8) -> u8 {
         _ => panic!("invalid generated register hex"),
     }
 }
-const fn configured_registers() -> [(u8, [u8; 3]); 45] {
+const fn configured_registers() -> RegisterTable {
     let mut regs = LEGACY_REGISTERS;
     let bytes = RAW_REGS.as_bytes();
     if !bytes.is_empty() {
@@ -571,7 +572,7 @@ const fn configured_registers() -> [(u8, [u8; 3]); 45] {
     }
     regs
 }
-pub const REGISTERS: &[(u8, [u8; 3])] = &configured_registers();
+pub const REGISTERS: &RegisterTable = &configured_registers();
 
 fn config_words(address: u8, values: [u8; 3]) -> [u16; 3] {
     values.map(|value| (address as u16) << 8 | value as u16)
@@ -837,28 +838,28 @@ pub const NORMAL_LAYOUT: FrameLayout = FrameLayout::new(
 
 
 pub fn prepare_stored_frames(configuration: &mut [u32], normal: &mut [u32], image: &Frame) {
-    prepare_stored(configuration, normal, image, None);
+    prepare_stored(configuration, normal, image, None, REGISTERS);
 }
 
 pub fn prepare_live_frames(configuration: &mut [u32], normal: &mut [u32],
-                           pattern: Pattern, gray: [u16; 2], shift: usize) {
+                           pattern: Pattern, gray: [u16; 2], shift: usize, registers: &RegisterTable) {
     let shift = shift % TOTAL_CHANNELS;
     let image = pattern_frame_shifted(pattern, gray, shift);
-    prepare_stored(configuration, normal, &image, Some((pattern, shift)));
+    prepare_stored(configuration, normal, &image, Some((pattern, shift)), registers);
 }
 
 fn prepare_stored(configuration: &mut [u32], normal: &mut [u32], image: &Frame,
-                  selection: Option<(Pattern, usize)>) {
+                  selection: Option<(Pattern, usize)>, registers: &RegisterTable) {
     assert_eq!(configuration.len(), CONFIG_LAYOUT.stored());
     assert_eq!(normal.len(), NORMAL_LAYOUT.stored());
     if !TIMING_ENABLED {
-        prepare_frames_with(configuration, normal, image, selection);
+        prepare_frames_with(configuration, normal, image, selection, registers);
         return;
     }
     {
         let mut wave = Waveform::stored(configuration, CONFIG_LAYOUT, true);
         wave.selection = selection;
-        encode_wave(&mut wave, image, None);
+        encode_wave(&mut wave, image, None, registers);
     }
     configuration[CONFIG_END_WORDS..CONFIG_END_WORDS + CFG_POST_CLR_DCLKS].fill(PARK);
     let select_end = CONFIG_END_WORDS + CFG_POST_CLR_DCLKS;
@@ -904,15 +905,15 @@ pub const VSYNC_FALL: usize = 16;
 /// configuration and gray data, with the fast zero flush between blocks.
 #[cfg(not(target_os = "none"))]
 pub fn prepare_frames(configuration: &mut [u32], normal: &mut [u32], image: &Frame) {
-    prepare_frames_with(configuration, normal, image, None);
+    prepare_frames_with(configuration, normal, image, None, REGISTERS);
 }
 fn prepare_frames_with(configuration: &mut [u32], normal: &mut [u32], image: &Frame,
-                       selection: Option<(Pattern, usize)>) {
+                       selection: Option<(Pattern, usize)>, registers: &RegisterTable) {
     assert_eq!(configuration.len(), FRAME_WORDS + CFG_POST_CLR_DCLKS);
     assert_eq!(normal.len(), NORMAL_FRAME_DCLKS);
     let mut wave = Waveform::new(&mut configuration[..FRAME_WORDS]);
     wave.selection = selection;
-    encode_wave(&mut wave, image, None);
+    encode_wave(&mut wave, image, None, registers);
     if TIMING_ENABLED {
         let mut wave = Waveform::new(normal);
         wave.selection = selection;
@@ -1194,7 +1195,7 @@ pub fn encode_frame(words: &mut [u32], frame: &Frame) -> usize {
 pub fn encode_with_config(words: &mut [u32], frame: &Frame, rotating: Option<[u16; 3]>) -> usize {
     assert_eq!(words.len(), FRAME_WORDS);
     let mut wave = Waveform::new(words);
-    encode_wave(&mut wave, frame, rotating)
+    encode_wave(&mut wave, frame, rotating, REGISTERS)
 }
 
 /// Each gray has its own input head; all frames share an identical scan tail.
@@ -1204,10 +1205,11 @@ pub fn encode_split(head: &mut [u32], tail: &mut [u32], frame: &Frame) {
     assert_eq!(DATA_END % 2, 0);
     assert_eq!(head.len(), HEAD_WORDS);
     assert_eq!(tail.len(), TAIL_WORDS);
-    encode_wave(&mut Waveform::split(head, tail), frame, None);
+    encode_wave(&mut Waveform::split(head, tail), frame, None, REGISTERS);
 }
 
-fn encode_wave(wave: &mut Waveform<'_>, frame: &Frame, rotating: Option<[u16; 3]>) -> usize {
+fn encode_wave(wave: &mut Waveform<'_>, frame: &Frame, rotating: Option<[u16; 3]>,
+               registers: &RegisterTable) -> usize {
     let mut selection = [PARK; CPLD_SELECT_DCLKS];
     select_cpld(&mut selection, CPLD_ADDRESSES);
     for word in selection {
@@ -1233,7 +1235,7 @@ fn encode_wave(wave: &mut Waveform<'_>, frame: &Frame, rotating: Option<[u16; 3]
     if let Some(value) = rotating {
         wave.shift_config_rgb(value, 8);
     } else {
-        for &(address, value) in REGISTERS {
+        for &(address, value) in registers {
             wave.shift_config_rgb(config_words(address, value), 8);
         }
     }

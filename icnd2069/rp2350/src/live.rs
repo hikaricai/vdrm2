@@ -1,12 +1,14 @@
 use core::sync::atomic::{AtomicU32, Ordering};
 
-use crate::protocol::{Pattern, CHAIN_COPIES, ROWS, TOTAL_CHANNELS};
+use crate::protocol::{Pattern, RegisterTable, CHAIN_COPIES, GROUPS, RAW_REGS, REGISTERS, ROWS, TOTAL_CHANNELS};
 
-// SWD layout: magic, config ID (2 words), applied sequence, 5 payload words,
-// then the published sequence. Host writes the sequence after the payload.
+// SWD layout: magic, config ID (2 words), applied sequence, 5 picture words,
+// 45 register words, then the published sequence.
+const REG_START: usize = 9;
+const PUBLISHED: usize = REG_START + REGISTERS.len();
 #[no_mangle]
-static ICND2069_LIVE: [AtomicU32; 10] = [const { AtomicU32::new(0) }; 10];
-const MAGIC: u32 = 0x49434e01;
+static ICND2069_LIVE: [AtomicU32; PUBLISHED + 1] = [const { AtomicU32::new(0) }; PUBLISHED + 1];
+const MAGIC: u32 = 0x49434e02;
 
 pub fn start(id: [u32; 2]) {
     ICND2069_LIVE[1].store(id[0], Ordering::Relaxed);
@@ -19,11 +21,12 @@ pub struct Update {
     pub pattern: Pattern,
     pub gray: [u16; 2],
     pub shift: usize,
+    pub registers: RegisterTable,
 }
 
 pub fn pending(applied: u32) -> Option<Update> {
     let words = &ICND2069_LIVE;
-    let sequence = words[9].load(Ordering::Acquire);
+    let sequence = words[PUBLISHED].load(Ordering::Acquire);
     if sequence == 0 || sequence == applied {
         return None;
     }
@@ -38,7 +41,21 @@ pub fn pending(applied: u32) -> Option<Update> {
     };
     let shift = words[7].load(Ordering::Relaxed) as usize;
     let gray = words[8].load(Ordering::Relaxed);
-    Some(Update { sequence, pattern, gray: [gray as u16, (gray >> 16) as u16], shift })
+    let mut registers = *REGISTERS;
+    if !RAW_REGS.is_empty() {
+        for (i, (address, rgb)) in registers.iter_mut().enumerate() {
+            let [addr, r, g, b] = words[REG_START + i].load(Ordering::Relaxed).to_be_bytes();
+            if addr != *address || match addr {
+                0x02 => r != g || r != b || usize::from(r & 0x3f) + 1 != ROWS,
+                0x03 => r != g || r != b || usize::from(r & 0x7f) + 1 != GROUPS,
+                _ => false,
+            } {
+                return None;
+            }
+            *rgb = [r, g, b];
+        }
+    }
+    Some(Update { sequence, pattern, gray: [gray as u16, (gray >> 16) as u16], shift, registers })
 }
 
 pub fn acknowledge(sequence: u32) {

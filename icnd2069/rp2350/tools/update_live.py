@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Apply the picture settings in config.json over SWD, without programming flash."""
+"""Apply picture settings and chip registers over SWD, without programming flash."""
 import argparse
 import fcntl
 import json
@@ -46,6 +46,8 @@ def main():
         })
         requested = json.loads((tmp / "live_config.json").read_text())
         original = json.loads(baked.read_text())
+        if requested.get("abi") != 2 or original.get("abi") != 2 or len(requested["words"]) != 50:
+            raise RuntimeError("请先构建并烧录支持寄存器热更新的新版固件。")
         fixed, old = requested["fixed"], original["fixed"]
         differences = sorted(k for k in fixed.keys() | old.keys()
                              if (k in fixed) != (k in old) or fixed.get(k) != old.get(k))
@@ -57,7 +59,8 @@ def main():
 
         address = next((int(parts[0], 16) for line in run("nm", "-g", str(elf)).splitlines()
                         if len(parts := line.split()) == 3 and parts[-1] == "ICND2069_LIVE"), None)
-        if address is None or address % 4 or not 0x20000000 <= address <= 0x20080000 - 40:
+        word_count = 4 + len(requested["words"]) + 1
+        if address is None or address % 4 or not 0x20000000 <= address <= 0x20080000 - 4 * word_count:
             raise RuntimeError("本地 ELF 没有有效的 RAM 更新入口；请烧录支持热更新的固件。")
         swd = ["--chip", "RP235x", "--protocol", "swd", "--non-interactive"]
         if args.speed is not None:
@@ -73,18 +76,18 @@ def main():
 
         with (target / ".icnd2069-live.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            state = read(address, 10)
-            if list(state[:3]) != [0x49434E01, *requested["id"]]:
+            state = read(address, word_count)
+            if list(state[:3]) != [0x49434E02, *requested["id"]]:
                 raise RuntimeError("板上固件与本地构建不匹配，或没有运行；请先烧录支持热更新的固件。")
-            if state[3] != state[9]:
+            if state[3] != state[-1]:
                 raise RuntimeError("上一次更新尚未完成；请确认固件仍在运行。")
-            seq = state[9] % 0xFFFFFFFF + 1
+            seq = state[-1] % 0xFFFFFFFF + 1
             run("probe-rs", "write", *swd, "b32", hex(address + 16),
                 *map(hex, [*requested["words"], seq]))
             deadline = time.monotonic() + 3
             while time.monotonic() < deadline:
                 if read(address + 12, 1)[0] == seq:
-                    print("RAM 图案已更新；未写 Flash。")
+                    print("配置已更新；未写 Flash。")
                     return
                 time.sleep(0.05)
             raise RuntimeError("固件未确认更新；请确认目标未暂停。")

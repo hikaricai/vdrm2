@@ -20,17 +20,17 @@ probe-rs download --chip RP235x --verify target/thumbv8m.main-none-eabihf/releas
 probe-rs reset --chip RP235x
 ```
 
-## 通过 SWD 更新图案
+## 通过 SWD 热更新
 
-首次用上面的 `cargo run --release` 安装支持热更新的固件，看到启动日志后按 `Ctrl+C` 释放探针。之后修改 `config.json` 的 `pattern`、`pattern_rshift` 或 `gray`，执行：
+首次用上面的 `cargo run --release` 安装支持寄存器热更新的固件，看到启动日志后按 `Ctrl+C` 释放探针。之后修改 `config.json` 的 `pattern`、`pattern_rshift`、`gray`、`regs` 或 `regs_high_level`，执行：
 
 ```sh
 ./update.sh
 ```
 
-例如把 `point_12_12` 改成 `point_13_12` 即可移动单点。脚本复用已有的配置解析器，从本地 ELF 定位 RAM 更新入口，并等待固件确认。更新无需重新编译、复位或写 Flash；断电或复位后恢复上次烧录的图案。用 `./update.sh --check` 可只校验配置，不访问 SWD；如需指定探针时钟，可加 `--speed 1000`。
+例如把 `point_12_12` 改成 `point_13_12` 即可移动单点。寄存器仍先按 `regs_high_level` 覆盖 `regs`；有效值变化时，固件在帧边界立即发送整表配置帧，后续周期配置也用新值。更新无需重新编译、复位或写 Flash；复位后恢复烧录时的配置。用 `./update.sh --check` 可只校验配置，不访问 SWD；如需指定探针时钟，可加 `--speed 1000`。
 
-时钟、扫描行数、板型、锁存方式、颜色和寄存器等仍在编译时决定。若它们也改了，脚本会在访问 SWD 前列出需要重新烧录的字段。短锁存模式预留了任意图案所需的灰度传输空间，没用到的时钟留作灰度传完后的空闲时钟；VSYNC、ROW 起点和显式 `row_period` 保持原配置。
+DCLK、配置 DCLK、板型、锁存方式和颜色仍在编译时决定。`02h[5:0]` 的扫描行数和 `03h[6:0]` 的扫描组数会改变 DMA 布局，也需要重新烧录；脚本按覆盖后的实际行数和组数判断。短锁存模式预留了任意图案所需的灰度传输空间，没用到的时钟留作灰度传完后的空闲时钟；VSYNC、ROW 起点和显式 `row_period` 保持原配置。
 
 ## 选择板型
 
