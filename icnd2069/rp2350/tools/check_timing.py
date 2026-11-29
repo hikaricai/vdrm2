@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Verify real DMA buffers using the same build.rs JSON parser as firmware.
 
-Run cargo build --release --locked first. Does not change config.json or hardware.
+Run cargo build --release --locked first. Does not change config.py or hardware.
 """
 import argparse
 import json
@@ -10,11 +10,12 @@ from pathlib import Path
 import subprocess
 import struct
 import tempfile
+from config_env import load_config
 
 ROOT = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument("--config", type=Path, default=ROOT / "config.json")
-config = json.loads(parser.parse_args().config.read_text())
+parser.add_argument("--config", type=Path, default=ROOT / "config.py")
+config = load_config(parser.parse_args().config)
 builders = list((ROOT / "target/release/build").glob("icnd2069-demo-*/build-script-build"))
 if not builders:
     raise SystemExit("Run cargo build --release --locked first")
@@ -35,7 +36,7 @@ with tempfile.TemporaryDirectory(prefix="icnd2069-timing-check-") as temp:
     def build_env(settings):
         (temp / "config.json").write_text(json.dumps(settings))
         output = run([str(builder)], env=clean_env | {
-            "CARGO_MANIFEST_DIR": str(temp), "OUT_DIR": str(temp)})
+            "ICND2069_CONFIG_PATH": str(temp / "config.json"), "OUT_DIR": str(temp)})
         fields = {}
         for line in output.splitlines():
             if line.startswith("cargo:rustc-env="):

@@ -1,15 +1,14 @@
 #!/usr/bin/env python3
 """Check raw-register JSON parsing and the current hardware adaptation."""
 import copy
-import json
 from pathlib import Path
 import re
 import subprocess
 import tempfile
 
-from config_env import ROOT, build_env
+from config_env import ROOT, build_env, load_config
 
-config = json.loads((ROOT / "config.json").read_text())
+config = load_config()
 if "regs" not in config:
     raise SystemExit("Current config does not enable regs")
 env = build_env(config)
@@ -34,7 +33,8 @@ differences = {f"0x{a:02X}": values for a, values in current.items() if values !
 print(f"Current board={config['board']}, rows={env['ICND2069_LINES']}, "
       f"groups={env['ICND2069_SCAN_REPEATS']}, chains={config['chains']}")
 print(f"Differences from captured registers: {differences}", flush=True)
-assert all(current[int(a, 16)] == ([int(v, 16)] * 3 if ',' not in v
+raw = decode(build_env({k: v for k, v in config.items() if k != "regs_high_level"})["ICND2069_REGS"])
+assert all(raw[int(a, 16)] == ([int(v, 16)] * 3 if ',' not in v
            else [int(part.strip(), 16) for part in v.split(',')])
            for a, v in config["regs"].items() if not a.startswith('_'))
 
@@ -65,7 +65,7 @@ with tempfile.TemporaryDirectory(prefix="icnd2069-register-check-") as directory
     geometry = build_env(overridden)
     assert (geometry["ICND2069_LINES"], geometry["ICND2069_SCAN_REPEATS"]) == ("16", "2")
     fallback = overridden | {"regs_high_level": {"lines": 16}}
-    assert decode(build_env(fallback)["ICND2069_REGS"]) == (current | {2: [15] * 3, 4: [0x84] * 3})
+    assert decode(build_env(fallback)["ICND2069_REGS"]) == (raw | {2: [15] * 3, 4: [0x84] * 3})
 
     # Change every non-geometry byte, including the PLL/PWM and RGB fields.
     # Arbitrary raw values test serialization only, never sent to hardware.

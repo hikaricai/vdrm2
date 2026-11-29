@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Check RT5990 runtime timing on host; never accesses SWD or changes config.json."""
+"""Check RT5990 runtime timing on host; never accesses SWD or changes config.py."""
 import json
 from pathlib import Path
 import subprocess
 import tempfile
-from config_env import ROOT, build_env
+from config_env import ROOT, build_env, load_config
 
-config = json.loads((ROOT / "config.json").read_text())
+config = load_config()
 with tempfile.TemporaryDirectory(prefix="icnd2069-rt-") as directory:
     binary = str(Path(directory) / "check")
     variants = []

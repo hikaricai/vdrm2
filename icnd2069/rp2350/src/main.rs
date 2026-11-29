@@ -126,7 +126,7 @@ async fn main(_spawner: Spawner) {
     );
     rtt_target::rprintln!("normal FPS excludes configuration frames; theoretical FPS excludes software gaps");
     if !protocol::RAW_REGS.is_empty() {
-        rtt_target::rprintln!("raw regs: 45 RGB register values from config.json; internal GCLK not inferred");
+        rtt_target::rprintln!("raw regs: 45 RGB register values from config.py; internal GCLK not inferred");
     } else if protocol::GCLK_HZ_ASSUMING_N1 >= 100_000_000 {
         rtt_target::rprintln!("PLL experiment: GCLK={} Hz exceeds guide's strict <100 MHz limit",
             protocol::GCLK_HZ_ASSUMING_N1);

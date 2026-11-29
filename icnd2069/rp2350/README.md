@@ -8,7 +8,7 @@
 cargo run --release
 ```
 
-编译参数全部读取本目录的 [`config.json`](config.json)，修改后 Cargo 自动重新构建。`bash build.sh` 执行同一条命令；只编译使用 `cargo build --release`。
+编译参数读取本目录的 [`config.py`](config.py)，构建需要 `python3`。修改后 Cargo 自动重新构建。`bash build.sh` 执行同一条命令；只编译使用 `cargo build --release`。
 
 `Ctrl+C` 可以直接退出 RTT，固件继续运行。probe-rs 清理断点时可能短暂停住 CPU；整帧由硬件 DMA 串接，不需要 CPU 在帧内补块。`row_on_cfg=false` 时，周期配置帧不发 ROW，因此仍可能按 `config_interval` 短闪一次。
 
@@ -22,13 +22,13 @@ probe-rs reset --chip RP235x
 
 ## 通过 SWD 热更新
 
-首次用上面的 `cargo run --release` 安装支持 ABI 5 热更新的固件，看到启动日志后按 `Ctrl+C` 释放探针。之后修改 `config.json` 的 `pattern`、`pattern_rshift`、`line_shit`、`rt5990_bk_high`、`rt5990_shift`、`disable_rt5990`、`gray`、`regs` 或 `regs_high_level`，执行：
+使用已安装的 ABI 5 固件。修改 `config.py` 顶部的图案、灰度、RT5990 或 ICND 画质参数后，执行：
 
 ```sh
 ./update.sh
 ```
 
-例如把 `point_12_12` 改成 `point_13_12` 即可移动单点。寄存器仍先按 `regs_high_level` 覆盖 `regs`；有效值变化时，固件在帧边界立即发送整表配置帧，后续周期配置也用新值。更新无需重新编译、复位或写 Flash；复位后恢复烧录时的配置。用 `./update.sh --check` 可只校验配置，不访问 SWD；如需指定探针时钟，可加 `--speed 1000`。
+例如把 `ghost_time = 1` 改为 `ghost_time = (4, 1, 1)`，即可只延长红色的消影时间。有效寄存器变化后，固件在帧边界发送配置帧。更新无需重新编译、复位或写 Flash；复位后恢复烧录时的配置。`./update.sh --check` 只校验，不访问 SWD；`--config` 也接受历史 JSON 快照。
 
 RT5990 参数改动会在帧边界重建波形和 DMA 描述符，先消隐、清空旧行选择，再发送新显示帧。脚本等待固件确认，并回读行偏移、DCLK 偏移、BK 宽度和开关状态。`line_shit` 也接受旧拼写 `line_rshit` 和 `line_rshift`，只填其中一种。RAM 预留正负最大移位所需容量，但实际发送长度仍随当前偏移变化；改回 0 不保留额外空行时间。接口已升级为 **ABI 5**，旧固件需先烧录升级一次。
 
@@ -67,9 +67,11 @@ HDL 驱动使用 **PIO0/SM0，SM1 输出独立时钟副本**；dev/direct 只使
 
 启动及周期配置帧依次执行 RT5990 清空、`EN_OP(11)`、PRE_ACT、49 条带额外清零的 WR_CFG 和灰度 DATA_LATCH。每条 WR_CFG 的配置数据前均发送 `cfg_pre_clr_chains×16` 个额外零。RT5990 清空时 DIN=0，LCK 高/低各 2 DCLK，BK 保持消隐；HDL 清空 160 位、共 644 DCLK，dev 清空 16 位、共 68 DCLK。清空长度按板型选择，独立于 `lines`、`chains`、`cfg_pre_clr_chains` 和 `cfg_chains`。`row_on_cfg=false`（默认）时，上一帧写完后进入配置帧，不发 VSYNC，整帧 ROW 保持低；下一普通帧才恢复 VSYNC 和扫描。true 时配置帧保留 VSYNC 和配置完成后的扫描。没有发送 `DIS_OP(12)`；板上表现待实测。
 
-此前 HDL 参考配置：**每路灰度 2 颗、配置发送 4 份、54 行、每颗 15 列、1 遍扫描、DCLK/配置均为 20 MHz、GCLK 80 MHz（按 N=1）、PWM_WIDTH=32、Accelerate Rate 8×**。实际构建值以 `config.json` 和启动 RTT 为准。`07h=08h=20h` 时单 group 的理论灰阶容量为 128。顶层 `gray` 设置原始灰度字，两种锁存方式都支持 16 位。旧的 `ICND2069_*` 环境变量不再覆盖 JSON。
+此前 HDL 参考配置：**每路灰度 2 颗、配置发送 4 份、54 行、每颗 15 列、1 遍扫描、DCLK/配置均为 20 MHz、GCLK 80 MHz（按 N=1）、PWM_WIDTH=32、Accelerate Rate 8×**。实际构建值以 `config.py` 和启动 RTT 为准。`07h=08h=20h` 时单 group 的理论灰阶容量为 128。顶层 `gray` 设置原始灰度字，两种锁存方式都支持 16 位。
 
-## config.json 参数
+## config.py 参数
+
+日常调试直接改文件顶部的变量；下表中的 `regs` 和 `regs_high_level` 是 `python3 config.py` 生成的内部字段。原始字节在 `BASE_REGS`，消影与耦合参数只覆盖相应位。
 
 当前采用 `regs` 直接配置，按现有硬件保留 **54 扫、2 颗×15 通道、OUT15 写零、配置发送 4 份**。`02h=35h` 为板型适配，其余 44 项来自 [261024 抓包寄存器表](../../dsview/icnd2069/ICND2069-抓包寄存器汇总.md)，包括 `03h=3Fh`（64 组）及八项 RGB 差异。扫描数量随 02h/03h 同步调整，当前每普通帧 3456 个 ROW。`_lines`、`_scan_repeats` 等前缀下划线字段只是备忘，不生效。
 
@@ -173,7 +175,7 @@ regs 模式的行数为 `(02h & 3Fh)+1`、组数为 `(03h & 7Fh)+1`；旧模式�
 完整高速档位为 **1、3、6、10、12.5、20、25、26、28、30、31、32、33、34、
 35、40、45 MHz**，原档位均保留。40/45 MHz 对应 RP2350 系统
 160/180 MHz 超频预设；其余档位系统时钟不超过 150 MHz。
-`config.json` 的 `_dclk_mhz_doc` 已恢复完整列表。
+有效频率见上面的 `dclk_mhz` 参数表。
 `python3 tools/check_dclk.py --presets` 可核验全部档位，分别检查
 配置速度跟随高速和 1 MHz 配置；省略显式 GCLK 时采用原 PLL 预设。
 
@@ -354,7 +356,7 @@ probe-rs download --chip RP235x --protocol swd --speed 1000 --verify \
 probe-rs reset --chip RP235x --protocol swd --speed 1000
 ```
 
-也可执行 `bash tools/flash.sh` 完成同样的步骤，参数同样读取 `config.json`。
+也可执行 `bash tools/flash.sh` 完成同样的步骤，参数同样读取 `config.py`。
 
 </details>
 
@@ -412,7 +414,7 @@ SEL 在数据和空闲期间为零，因此地址不会误锁存；普通帧长�
 | 1F | 04 | 20 | 20 | 耦合优化 2 |
 | 23 | 01 | 01 | 05 | 低灰偏移补偿 |
 
-其余配置三色一致；当前全部取自 `config.json.regs`，02h=35h 适配 54 扫。每条配置在同一组 DCLK/LE 上并行发送 RGB 字，仍为 49 条 WR_CFG。启动和周期刷新均使用分色配置。
+其余配置三色一致；历史原始字节保存在 `config.py` 的 `BASE_REGS`，生成配置时应用顶部的参数。02h=35h 适配 54 扫。每条配置在同一组 DCLK/LE 上并行发送 RGB 字，仍为 49 条 WR_CFG。启动和周期刷新均使用分色配置。
 
 这些值是参考板的实测写入值，当前 microLED 板的绿蓝点亮效果仍需烧录后验证。
 

@@ -1,19 +1,18 @@
 #!/usr/bin/env python3
 """Check emitted PIO instructions; run cargo build --release --locked first."""
 import argparse
-import json
 import os
 from pathlib import Path
 import subprocess
 import tempfile
-from config_env import build_env
+from config_env import build_env, load_config
 
 root = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--presets", action="store_true",
                     help="Check every DCLK preset, with matching and 1 MHz configuration rates")
 args = parser.parse_args()
-config = json.loads((root / "config.json").read_text())
+config = load_config()
 deps = root / "target/release/deps"
 libraries = list(deps.glob("libpio_core-*.rlib"))
 if not libraries:

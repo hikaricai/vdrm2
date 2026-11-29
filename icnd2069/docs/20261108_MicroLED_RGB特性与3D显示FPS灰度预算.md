@@ -985,7 +985,7 @@ https://www.ti.com/document-viewer/TLC6983/datasheet/GUID-4B5FF9A0-13A7-4C9A-A89
 
 ### 项目内证据入口
 
-- [当前配置](../rp2350/config.json)
+- [当前配置](../rp2350/config.py)
 - [当前协议实现](../rp2350/src/protocol.rs)
 - [固件说明与历史测量](../rp2350/README.md)
 - [硬件调试记录](debug/20261031_RP2350_DSView实测与调试记录.md)

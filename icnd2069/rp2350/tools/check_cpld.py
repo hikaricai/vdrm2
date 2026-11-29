@@ -1,15 +1,14 @@
 #!/usr/bin/env python3
 """Verify actual DMA words through the project's real CPLD RTL, without hardware."""
-import json
 import os
 from pathlib import Path
 import subprocess
 import tempfile
-from config_env import build_env
+from config_env import build_env, load_config
 
 root = Path(__file__).resolve().parents[1]
 rtl = root.parents[1] / "lcmxo2/project/icnd2069/rtl"
-config = json.loads((root / "config.json").read_text())
+config = load_config()
 hdl_config = config.get("board", "hdl") == "hdl"
 env = build_env(config | {"board": "hdl", "chains": 2,
     "cfg_chains": config.get("cfg_chains", config["chains"]) if hdl_config else 2})

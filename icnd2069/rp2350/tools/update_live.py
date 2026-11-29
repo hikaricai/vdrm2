@@ -5,7 +5,6 @@ import fcntl
 import json
 import os
 from pathlib import Path
-import shutil
 import struct
 import subprocess
 import tempfile
@@ -25,7 +24,7 @@ def latest(directory, glob):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--config", type=Path, default=Path("config.json"), help="JSON file to apply")
+    parser.add_argument("--config", type=Path, default=Path("config.py"), help="Python config or archived JSON")
     parser.add_argument("--check", action="store_true", help="validate config without accessing SWD")
     parser.add_argument("--speed", type=int, help="SWD speed in kHz")
     parser.add_argument("--probe", help="probe-rs probe selector")
@@ -40,9 +39,8 @@ def main():
 
     with tempfile.TemporaryDirectory(prefix="icnd2069-live-") as tmp:
         tmp = Path(tmp)
-        shutil.copyfile(args.config, tmp / "config.json")
         run(str(builder.resolve()), env=os.environ | {
-            "CARGO_MANIFEST_DIR": str(tmp), "OUT_DIR": str(tmp),
+            "ICND2069_CONFIG_PATH": str(args.config.resolve()), "OUT_DIR": str(tmp),
         })
         requested = json.loads((tmp / "live_config.json").read_text())
         original = json.loads(baked.read_text())
@@ -54,7 +52,7 @@ def main():
         if differences:
             raise RuntimeError("以下配置需要重新编译烧录：" + ", ".join(differences))
         if args.check:
-            print("config.json 校验通过；没有访问 SWD。")
+            print(f"{args.config.name} 校验通过；没有访问 SWD。")
             return
 
         address = next((int(parts[0], 16) for line in run("nm", "-g", str(elf)).splitlines()

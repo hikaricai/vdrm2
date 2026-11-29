@@ -283,10 +283,19 @@ fn main() {
     println!("cargo:rerun-if-changed=memory.x");
     println!("cargo:rustc-link-arg-bins=--nmagic");
     println!("cargo:rustc-link-arg-bins=-Tlink.x");
-    println!("cargo:rerun-if-changed=config.json");
-
-    let path = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("config.json");
-    let json = fs::read_to_string(&path).expect("cannot read config.json");
+    println!("cargo:rerun-if-env-changed=ICND2069_CONFIG_PATH");
+    let path = env::var_os("ICND2069_CONFIG_PATH").map(PathBuf::from).unwrap_or_else(||
+        PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("config.py"));
+    println!("cargo:rerun-if-changed={}", path.display());
+    // JSON remains the internal format and is also accepted for archived captures.
+    let json = if path.extension().is_some_and(|ext| ext == "py") {
+        let output = std::process::Command::new("python3").arg(&path).output()
+            .expect("config.py requires python3");
+        assert!(output.status.success(), "{}:\n{}", path.display(), String::from_utf8_lossy(&output.stderr));
+        String::from_utf8(output.stdout).expect("config.py did not emit UTF-8")
+    } else {
+        fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+    };
     let mut fixed: serde_json::Value = serde_json::from_str(&json).expect("invalid config.json");
     fn strip_notes(value: &mut serde_json::Value) {
         if let Some(fields) = value.as_object_mut() {

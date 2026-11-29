@@ -29,7 +29,7 @@ fn check_reference_registers() {
                 std::str::from_utf8(&entry[at..at + 2]).unwrap(), 16).unwrap();
             (byte(0), [byte(2), byte(4), byte(6)])
         }).collect();
-        assert_eq!(REGISTERS, expected);
+        assert_eq!(REGISTERS.as_slice(), expected.as_slice());
         assert_eq!(ROWS, usize::from(expected[0].1[0] & 0x3f) + 1);
         assert_eq!(GROUPS, usize::from(expected[1].1[0] & 0x7f) + 1);
         return;

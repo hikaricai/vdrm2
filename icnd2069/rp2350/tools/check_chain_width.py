@@ -1,19 +1,18 @@
 #!/usr/bin/env python3
 """Compile/run host waveform checks without editing JSON or accessing hardware."""
 import argparse
-import json
 import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
-from config_env import build_env
+from config_env import build_env, load_config
 
 root = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--baseline", type=Path, help="Previous protocol.rs for timing comparison")
-parser.add_argument("--config", type=Path, default=root / "config.json",
-                    help="JSON settings to verify (default: firmware config.json)")
+parser.add_argument("--config", type=Path, default=root / "config.py",
+                    help="Python config or archived JSON")
 parser.add_argument("--lines-only", action="store_true",
                     help="Only verify scan-row variations (1, 16, 54, 64)")
 parser.add_argument("--cfg-only", action="store_true",
@@ -21,7 +20,7 @@ parser.add_argument("--cfg-only", action="store_true",
 parser.add_argument("--boards-only", action="store_true",
                     help="Verify dev/hdl/direct wiring, OUT15, reverse diagonal and both latch modes")
 args = parser.parse_args()
-config = json.loads(args.config.read_text())
+config = load_config(args.config)
 env = {k: v for k, v in os.environ.items() if not k.startswith("ICND2069_")}
 parsed = build_env(config)
 config["lines"] = int(parsed["ICND2069_LINES"])
