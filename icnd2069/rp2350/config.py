@@ -6,9 +6,9 @@ from fractions import Fraction
 
 
 # 常用调试。改图案、灰度、BK、行偏移或下方 ICND 画质参数后，运行 ./update.sh。
-pattern = "diagonal"                 # 单点例："point_3_8"（列3、行8） diagonal diagonal_rev
+pattern = "diagonal_rev"                 # 单点例："point_3_8"（列3、行8） diagonal diagonal_rev
 pattern_rshift = 0                    # 图案向右循环移动的列数
-gray = (0xFFFF, 0xFFFF)               # 灰度下限、上限；单点用第二项
+gray = (0x0, 0xFF)               # 灰度下限、上限；单点用第二项
 color = "rgb"                        # r/g/b/rgb；换颜色需要重建烧录
 
 # ICND2069 手册配置（V4.2，按 PDF 页码）。可分色的项填一个值或 (R, G, B)。
@@ -23,7 +23,7 @@ gclk = "12/(4*1)"                    # 0x04 写 M，0x05 写 P；P/(M*N)，当�
 gclk_n_code = 1                      # 0x06[1:0] 原始编码；数学 N 的完整映射未公开
 
 # p.14～15：加速倍率与行时长 A～D；这些字段只控制 ICND 内部时序
-first_line_time = (3, 6, 10)         # A：0x0E[4:0]，低灰首行补偿时间 0..31（p.16 第6项）
+first_line_time = (1, 1, 1)         # A：0x0E[4:0]，低灰首行补偿时间 0..31（p.16 第6项）
 # B：有效显示时长（手册 p.14～15）。K 同时写入 0x07[7:0] 和 0x08[7:0]，三色共用。
 # 加速倍率 1×/2×/4×/8×/16×/32× 对应 K=255/128/64/32/16/8。手册允许手填 1..255，
 # 本固件接受 4..255，且每色 coupling_1 < 4×K。K 越大，显示段越长。
@@ -32,25 +32,25 @@ pwm_width = 55
 # C：有效显示结束到开始消影的间隔（手册 p.15）。0x0F[3:0] 填 0..15，可逐色设置。
 # 每档 2 个 GCLK 周期，即 C=2×ghost_start/R 个 DCLK 周期；0 表示不加间隔。
 # 这项只推迟消影开始；消影持续多久由下方 ghost_time（D）控制。
-ghost_start = 0
-ghost_time = 0                      # D：0x0D[4:0]，消影持续时间 0..31（p.16 第3项）
+ghost_start = 1
+ghost_time = 4                      # D：0x0D[4:0]，消影持续时间 0..31（p.16 第3项）
 # E 是手册的换行余量，不是独立寄存器；不用于推导本板外部 ROW 周期。
 
 # p.16：画质配置（第3、6项已列在 A～D）
 low_gray_level = 3                   # 1. 0x10[7:6]，低灰优化 0..3，RGB 同步
-ghost_level = (31, 25, 23)           # 2. 0x1E[4:0]，消影档位 0..31；编码=31−档位
+ghost_level = (31, 20, 20)           # 2. 0x1E[4:0]，消影档位 0..31；编码=31−档位
 low_gray_offset = (1, 1, 5)          # 4. 0x23[3:0]，低灰偏移 0..15
 # 5. 低灰首行偏移补偿。手册的组合公式有歧义，分开设各字段。
-first_line_offset_hi = (1, 1, 2)     # 0x18[5:4]，0..3
-first_line_offset_lo = (1, 4, 5)     # 0x19[7:5]，0..7
+first_line_offset_hi = (1, 1, 1)     # 0x18[5:4]，0..3
+first_line_offset_lo = (1, 1, 1)     # 0x19[7:5]，0..7
 first_line_offset_extra = 0          # 0x19[4:0]，0..31
 coupling_enhanced = True             # 7. 0x20 bit6，耦合增强，RGB 同步
 dark_coupling = 8                    # 8. 0x20[4:0]，暗块耦合 0..31
 coupling_1 = (1, 12, 13)             # 9. 0x0C，耦合优化1；每色须小于 4 × pwm_width
 
 # p.17：耦合、电流、节能、开路检测
-coupling_2 = (False, True, True)     # 10. 0x1F bit5，耦合优化2
-current_gain_code = (0x72, 0x76, 0x64) # 11. 0x1C 整字节；bit7 选量程
+coupling_2 = (False, False, False)     # 10. 0x1F bit5，耦合优化2
+current_gain_code = (0x72, 0x76, 0x7f) # 11. 0x1C 整字节；bit7 选量程
 black_screen_saving = False          # 12. 0x13 bit4，黑屏节能相关位
 saving_priority = False             # 12. 0x13 bit2；节能优先按手册将两个位都打开
 open_detect_code = 0                 # 13. 0x16 整字节；诊断及读回另走 p.18～19 的流程
