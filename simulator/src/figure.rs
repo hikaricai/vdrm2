@@ -198,6 +198,30 @@ pub fn scene(
             "<text x='{x:.1}' y='{y:.1}' fill='#c7dce7' stroke='#101922' stroke-width='3' paint-order='stroke' font-size='13'>{text}</text>"
         )
     };
+    // Fixed apparatus axes, independent of the rotor phase.
+    let axis_origin = Vec3::Z * (s.cfg.inner_z - s.cfg.inner_height * 0.5);
+    let (ox, oy, _) = proj(axis_origin);
+    o += "<g id='apparatus-axes' stroke-linecap='round' stroke-linejoin='round' font-size='14' font-weight='600'>";
+    for (dir, length, color, name) in [
+        (Vec3::X, 80., "#ff8277", "+X"),
+        (Vec3::Y, 80., "#7de5a0", "+Y"),
+        (Vec3::Z, s.cfg.inner_height + 25., "#a2c6ff", "+Z"),
+    ] {
+        let (x, y, _) = proj(axis_origin + dir * length);
+        let d = glam::Vec2::new(x - ox, y - oy);
+        if d.length() < 12. {
+            continue; // Looking along this axis: no readable projected arrow.
+        }
+        let along = d.normalize();
+        let across = glam::Vec2::new(-along.y, along.x);
+        let tip = glam::Vec2::new(x, y);
+        let a = tip - 8. * along + 3.5 * across;
+        let b = tip - 8. * along - 3.5 * across;
+        let label = tip + 11. * along;
+        write!(o, "<path d='M{ox:.2},{oy:.2}L{x:.2},{y:.2} M{:.2},{:.2}L{x:.2},{y:.2}L{:.2},{:.2}' fill='none' stroke='{color}' stroke-width='2'/>", a.x, a.y, b.x, b.y).unwrap();
+        write!(o, "<text x='{:.2}' y='{:.2}' text-anchor='middle' dominant-baseline='middle' fill='{color}' stroke='#101922' stroke-width='3' paint-order='stroke'>{name}</text>", label.x, label.y).unwrap();
+    }
+    write!(o, "<circle cx='{ox:.2}' cy='{oy:.2}' r='3.2' fill='#ecf4fc' stroke='#101922'/><text x='{:.2}' y='{:.2}' fill='#ecf4fc' stroke='#101922' stroke-width='3' paint-order='stroke'>O</text></g>", ox - 11., oy + 17.).unwrap();
     o += &tag(screen.corners()[0] - screen.u * 6., "LED · 屏边 45°");
     o += &tag(virtual_corners[2] + screen.u * 6., "虚屏 · 90 × 90 mm");
     let (ex, ey, _) = proj(s.cfg.observer);
