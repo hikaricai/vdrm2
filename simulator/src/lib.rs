@@ -108,6 +108,32 @@ impl Scan {
         subdivisions: usize,
         led_gap: f32,
     ) -> Self {
+        Self::with_layout(
+            pairs,
+            fps,
+            rps,
+            model,
+            gap,
+            size,
+            ipd,
+            subdivisions,
+            led_gap,
+            false,
+        )
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_layout(
+        pairs: usize,
+        fps: usize,
+        rps: usize,
+        model: &mesh::Mesh,
+        gap: f32,
+        size: f32,
+        ipd: f32,
+        subdivisions: usize,
+        led_gap: f32,
+        reversed: bool,
+    ) -> Self {
         assert!((0. ..=80.).contains(&ipd) && [1, 3, 6].contains(&subdivisions));
         assert!(
             [4, 6].contains(&pairs)
@@ -139,12 +165,25 @@ impl Scan {
             .map(|p| p.x)
             .fold(f32::INFINITY, f32::min);
         cfg.led_center.x = cfg.inner_radius + led_gap - near;
+        if reversed {
+            cfg.reversed = true;
+            std::mem::swap(&mut cfg.inner_z, &mut cfg.outer_z);
+            std::mem::swap(&mut cfg.inner_height, &mut cfg.outer_height);
+            // Keep the screen inside the circle inscribed in the lower mirror ring.
+            // This guarantees at least 10 mm of radial clearance as the ring rotates.
+            cfg.led_center = Vec3::new(cfg.outer_radius - 10. + near, 0., -85.);
+            cfg.observer = Vec3::new(
+                cfg.outer_radius / (std::f32::consts::PI / pairs as f32).cos() + 45.,
+                0.,
+                100.,
+            );
+        }
         Self::compute(cfg, fps, rps, model)
     }
     fn compute(cfg: Config, fps: usize, rps: usize, model: &mesh::Mesh) -> Self {
         let pairs = cfg.pairs;
         let screen = optics::led(&cfg);
-        let virtual_center = screen.center + Vec3::X * (2. * (cfg.outer_radius - cfg.inner_radius));
+        let virtual_center = screen.center + Vec3::X * optics::virtual_travel(&cfg);
         // The object faces the observer, independently of how the LED is mounted.
         let toward_eye = (cfg.observer - virtual_center).normalize();
         let right = Vec3::Z.cross(toward_eye).normalize();
@@ -208,7 +247,7 @@ impl Scan {
                         .iter()
                         .any(|eye| optics::trace(eye, &faces, &screen, pair, p, phase).is_ok())
                 });
-                let shift = 2. * (cfg.outer_radius - cfg.inner_radius) * faces[2 * pair].normal;
+                let shift = optics::virtual_travel(&cfg) * faces[2 * pair].normal;
                 let mut pixels = Vec::new();
                 let mut ray = None;
                 let offset = Vec3::new(SIDE as f32 / 2., SIDE as f32 / 2., 0.) - basis(shift);
@@ -345,14 +384,14 @@ impl Scan {
     pub fn pupils(c: &Config) -> [Config; 2] {
         // From the head looking towards +X, right is -Y.
         [1., -1.].map(|sign| Config {
-            observer: c.observer + Vec3::Y * (sign * c.ipd * 0.5),
+            observer: c.observer
+                + Vec3::Y * (sign * c.ipd * 0.5 * if c.reversed { -1. } else { 1. }),
             ..c.clone()
         })
     }
     pub fn eye_elevation(&self) -> f32 {
-        let d = self.cfg.observer
-            - (self.cfg.led_center
-                + Vec3::X * (2. * (self.cfg.outer_radius - self.cfg.inner_radius)));
+        let d =
+            self.cfg.observer - (self.cfg.led_center + Vec3::X * optics::virtual_travel(&self.cfg));
         d.z.atan2(d.truncate().length()).to_degrees()
     }
     pub fn initial_frame(&self) -> usize {
@@ -370,14 +409,47 @@ impl Scan {
                 continue;
             }
             let a = f.phase + TAU * f.pair as f32 / self.cfg.pairs as f32;
-            let h = 2.
-                * (self.cfg.outer_radius - self.cfg.inner_radius)
-                * normal.dot(Vec3::new(a.cos(), a.sin(), 0.));
+            let h = optics::virtual_travel(&self.cfg) * normal.dot(Vec3::new(a.cos(), a.sin(), 0.));
             lo = lo.min(h);
             hi = hi.max(h);
         }
         (hi - lo).max(0.)
     }
+}
+
+#[cfg(test)]
+#[test]
+fn reversed_layout_reflects_from_lower_outer_to_upper_inner() {
+    let model = mesh::Mesh::read(mesh::DEMO.as_bytes(), false).unwrap();
+    let s = Scan::with_layout(
+        6,
+        6000,
+        25,
+        &model,
+        DEFAULT_GAP,
+        DEFAULT_SIZE,
+        64.,
+        6,
+        10.,
+        true,
+    );
+    let f = &s.frames[s.initial_frame()];
+    let ray = f
+        .ray
+        .as_ref()
+        .expect("reversed layout must form a visible image");
+    let mirror = optics::mirrors(&s.cfg, f.phase);
+    assert!(
+        optics::led(&s.cfg)
+            .corners()
+            .iter()
+            .all(|p| p.truncate().length() <= s.cfg.outer_radius - 10. + optics::EPS)
+    );
+    assert!(ray.outer.z < ray.inner.z && ray.inner.z < ray.eye.z);
+    let shift = -2. * DEFAULT_GAP * mirror[2 * f.pair].normal;
+    assert!((ray.virtual_point - ray.source - shift).length() < optics::EPS);
+    assert!(s.cloud.iter().any(|(p, _)| p.y > 20.));
+    assert!(s.cloud.iter().any(|(p, _)| p.y < -20.));
 }
 
 #[cfg(test)]
@@ -549,9 +621,10 @@ mod web {
         ipd: f32,
         sub: u32,
         led_gap: f32,
+        reversed: u32,
     ) -> u32 {
         let s = MODEL.with(|m| match &*m.borrow() {
-            Some(m) => Scan::stereo_with_led_gap(
+            Some(m) => Scan::with_layout(
                 p as usize,
                 f as usize,
                 r as usize,
@@ -561,8 +634,9 @@ mod web {
                 ipd,
                 sub as usize,
                 led_gap,
+                reversed != 0,
             ),
-            None => Scan::stereo_with_led_gap(
+            None => Scan::with_layout(
                 p as usize,
                 f as usize,
                 r as usize,
@@ -572,6 +646,7 @@ mod web {
                 ipd,
                 sub as usize,
                 led_gap,
+                reversed != 0,
             ),
         });
         let n = s.frames.len();

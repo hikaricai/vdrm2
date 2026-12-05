@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Config {
+    pub reversed: bool,
     pub pairs: usize,
     /// Distance from rotation axis to each inner plane (apothem), in mm.
     pub inner_radius: f32,
@@ -38,6 +39,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            reversed: false,
             pairs: 6,
             inner_radius: 56.263,
             outer_radius: 102.5,

@@ -100,6 +100,13 @@ pub fn mirrors(c: &Config, phase: f32) -> Vec<Rect> {
     result
 }
 
+/// The two reflections translate the screen along the first mirror's outward-facing
+/// normal (the reflecting side); reversed order flips the translation.
+pub fn virtual_travel(c: &Config) -> f32 {
+    let distance = 2. * (c.outer_radius - c.inner_radius);
+    if c.reversed { -distance } else { distance }
+}
+
 #[derive(Clone, Copy, Debug, Serialize)]
 pub enum Reject {
     Aperture,
@@ -129,14 +136,19 @@ pub fn trace(
 ) -> Result<Ray, Reject> {
     let inner = &faces[2 * pair];
     let outer = &faces[2 * pair + 1];
-    let first_image = inner.reflect(source);
-    let image = outer.reflect(first_image);
-    let b = outer.hit(c.observer, image).ok_or(Reject::Aperture)?;
-    let a = inner.hit(b, first_image).ok_or(Reject::Aperture)?;
-    if (source - a).dot(inner.normal) <= EPS
-        || (b - a).dot(inner.normal) <= EPS
-        || (a - b).dot(outer.normal) <= EPS
-        || (c.observer - b).dot(outer.normal) <= EPS
+    let (first, second) = if c.reversed {
+        (outer, inner)
+    } else {
+        (inner, outer)
+    };
+    let first_image = first.reflect(source);
+    let image = second.reflect(first_image);
+    let b = second.hit(c.observer, image).ok_or(Reject::Aperture)?;
+    let a = first.hit(b, first_image).ok_or(Reject::Aperture)?;
+    if (source - a).dot(first.normal) <= EPS
+        || (b - a).dot(first.normal) <= EPS
+        || (a - b).dot(second.normal) <= EPS
+        || (c.observer - b).dot(second.normal) <= EPS
         || (a - source).dot(screen.normal).abs() <= EPS
     {
         return Err(Reject::BackFace);
@@ -150,8 +162,8 @@ pub fn trace(
     }
     Ok(Ray {
         source,
-        inner: a,
-        outer: b,
+        inner: if c.reversed { b } else { a },
+        outer: if c.reversed { a } else { b },
         eye: c.observer,
         virtual_point: image,
         phase_deg: phase.to_degrees(),

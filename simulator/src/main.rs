@@ -2,6 +2,13 @@ use anyhow::{Result, ensure};
 use std::{env, fs, path::PathBuf};
 fn main() -> Result<()> {
     let mut args: Vec<_> = env::args().skip(1).collect();
+    let original = args
+        .iter()
+        .position(|s| s == "--original")
+        .map(|i| args.remove(i))
+        .is_some();
+    let reversed = !original;
+    args.retain(|s| s != "--reversed");
     let mut gap = sweep_sim::DEFAULT_GAP;
     let mut size = sweep_sim::DEFAULT_SIZE;
     let mut ipd = 64.;
@@ -38,7 +45,7 @@ fn main() -> Result<()> {
     }
     ensure!(
         args.len() == 1 || args.len() == 6 || args.len() == 7,
-        "用法：sweep-sim 输出目录 [镜对数 帧率 转/秒 帧号(从0起) 视角度数 [模型.obj|模型.stl]] [--gap 毫米] [--size 毫米] [--led-gap 毫米]"
+        "用法：sweep-sim 输出目录 [镜对数 帧率 转/秒 帧号(从0起) 视角度数 [模型.obj|模型.stl]] [--gap 毫米] [--size 毫米] [--led-gap 毫米] [--original]"
     );
     let dir = PathBuf::from(&args[0]);
     let (p, f, r, k, a) = if args.len() >= 6 {
@@ -82,7 +89,7 @@ fn main() -> Result<()> {
         "{p} 对镜的 LED 间隙范围为 {min}–{} mm",
         Scan::MAX_LED_GAP
     );
-    let s = Scan::stereo_with_led_gap(p, f, r, &model, gap, size, ipd, sub, led_gap);
+    let s = Scan::with_layout(p, f, r, &model, gap, size, ipd, sub, led_gap, reversed);
     let k = if args.len() == 1 {
         s.initial_frame()
     } else {

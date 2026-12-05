@@ -4,9 +4,15 @@ use std::fmt::Write;
 /// Orthographic diagram; the optical observer stays fixed when the diagram is orbited.
 pub fn svg(s: &Scan, k: usize, yaw: i32) -> String {
     if yaw == -90 {
-        scene(s, k, -90., s.eye_elevation(), 3., 0., -55., true, true)
+        let yaw = if s.cfg.reversed { 90. } else { -90. };
+        scene(s, k, yaw, s.eye_elevation(), 3., 0., -55., true, true)
     } else {
-        scene(s, k, yaw as f32, 16., 1., 175., 135., true, true)
+        let (x, y) = if s.cfg.reversed {
+            (-205., 0.)
+        } else {
+            (240., 100.)
+        };
+        scene(s, k, yaw as f32, 16., 1., x, y, true, true)
     }
 }
 #[allow(clippy::too_many_arguments)]
@@ -28,7 +34,7 @@ pub fn scene(
     let towards = Vec3::new(sy * ce, -cy * ce, se);
     let up = towards.cross(right);
     let screen = optics::led(&s.cfg);
-    let travel = 2. * (s.cfg.outer_radius - s.cfg.inner_radius);
+    let travel = optics::virtual_travel(&s.cfg);
     let focus = screen.center + Vec3::X * travel;
     let scale = 1.15 * zoom;
     let proj = |p: Vec3| {
@@ -176,9 +182,14 @@ pub fn scene(
         write!(o,"</g><text x='18' y='78' fill='#70e0f0' font-size='13'>青线：单对镜从 −{half:.0}° 扫到 +{half:.0}° 的虚屏边界</text>").unwrap();
     }
     o+=&shape(&virtual_corners,"id='virtual-screen' fill='none' stroke='#d8a0ff' stroke-width='1.8' stroke-dasharray='6 4'",true).1;
-    let at_eye = towards.dot((s.cfg.observer - focus).normalize()) > 0.9999999;
+    let at_eye = towards.dot((s.cfg.observer - focus).normalize()) > 0.99999;
     if let Some(r) = &f.ray {
-        let route = [r.eye, r.outer, r.inner, r.source];
+        let (first, second) = if s.cfg.reversed {
+            (r.outer, r.inner)
+        } else {
+            (r.inner, r.outer)
+        };
+        let route = [r.eye, second, first, r.source];
         o += &shape(
             &route,
             "fill='none' stroke='#ffcf69' stroke-width='1.6'",
@@ -186,7 +197,7 @@ pub fn scene(
         )
         .1;
         o += &shape(
-            &[r.outer, r.virtual_point],
+            &[second, r.virtual_point],
             "fill='none' stroke='#dda7ff' stroke-dasharray='4 5'",
             false,
         )
@@ -199,13 +210,18 @@ pub fn scene(
         )
     };
     // Fixed apparatus axes, independent of the rotor phase.
-    let axis_origin = Vec3::Z * (s.cfg.inner_z - s.cfg.inner_height * 0.5);
+    let (lower_z, lower_height) = if s.cfg.reversed {
+        (s.cfg.outer_z, s.cfg.outer_height)
+    } else {
+        (s.cfg.inner_z, s.cfg.inner_height)
+    };
+    let axis_origin = Vec3::Z * (lower_z - lower_height * 0.5);
     let (ox, oy, _) = proj(axis_origin);
     o += "<g id='apparatus-axes' stroke-linecap='round' stroke-linejoin='round' font-size='14' font-weight='600'>";
     for (dir, length, color, name) in [
         (Vec3::X, 80., "#ff8277", "+X"),
         (Vec3::Y, 80., "#7de5a0", "+Y"),
-        (Vec3::Z, s.cfg.inner_height + 25., "#a2c6ff", "+Z"),
+        (Vec3::Z, lower_height + 25., "#a2c6ff", "+Z"),
     ] {
         let (x, y, _) = proj(axis_origin + dir * length);
         let d = glam::Vec2::new(x - ox, y - oy);
@@ -237,7 +253,7 @@ pub fn scene(
         o += &tag(l.observer, "● 左眼");
         o += &tag(r.observer, "● 右眼");
     } else if let Some(r) = &f.ray {
-        let (x, y, _) = proj(r.outer);
+        let (x, y, _) = proj(if s.cfg.reversed { r.inner } else { r.outer });
         let dx = ex - x;
         let dy = ey - y;
         let t = ((if dx >= 0. { 950. } else { 25. } - x) / dx)
