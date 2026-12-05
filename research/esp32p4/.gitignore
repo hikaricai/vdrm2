@@ -1,0 +1,5 @@
+/target/
+/.tools/
+/.venv/
+/logs/
+.DS_Store

@@ -1,0 +1,8 @@
+[build]
+target = "riscv32imafc-unknown-none-elf"
+
+[target.riscv32imafc-unknown-none-elf]
+runner = ".tools/bin/espflash flash --monitor --flash-size 16mb --min-chip-rev 3.0 --skip-update-check"
+rustflags = [
+    "-C", "link-arg=-Tlinkall.x",
+]

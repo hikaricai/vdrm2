@@ -1,0 +1,11 @@
+.DS_Store
+/dbg/
+
+# Generated capture analysis; retain experiment source and written reports.
+/captures/**/*.json
+/captures/**/*.csv
+/captures/**/*.txt
+/captures/**/*.out
+!/captures/**/config.json
+# Icarus Verilog output from the address sampling experiment.
+/captures/experiments/20261122_CPLD地址重复采样/probe

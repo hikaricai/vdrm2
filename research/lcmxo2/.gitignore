@@ -1,0 +1,3 @@
+# Downloaded toolchain source, installed binaries and build caches.
+# Installation instructions live in OPEN_TOOLCHAIN.md.
+/toolchain/

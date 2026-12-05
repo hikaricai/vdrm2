@@ -1,0 +1,74 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>双反射扫掠显示 · 仿真实验台</title>
+<style>
+:root{color-scheme:dark;font:15px/1.55 system-ui,sans-serif;background:#0b1219;color:#deebf4}*{box-sizing:border-box}body{max-width:1340px;margin:auto;padding:clamp(12px,3vw,40px)}header,section,nav{display:flex;align-items:center;gap:14px;flex-wrap:wrap}header{justify-content:space-between}h1{font-size:clamp(21px,3vw,34px);margin:5px 0 16px}small,footer{color:#9bb0c0}main{background:#101922;border:1px solid #314450;border-radius:12px;overflow:hidden;margin:14px 0}svg{width:100%;display:block}label{display:flex;align-items:center;gap:7px}select,button{font:inherit;border-radius:6px;padding:5px 10px;background:#1c2c3a;color:inherit;border:1px solid #405666}button{cursor:pointer}button:hover{border-color:#7bdccf}input{accent-color:#68d3c6}#frame{width:clamp(120px,26vw,360px)}#view{width:100px}nav{margin:14px 0}footer{margin-top:14px}#status{color:#ffbd83}
+</style>
+<style>#plot{touch-action:none;cursor:grab;user-select:none}#plot:active{cursor:grabbing}#name{max-width:22ch;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#model{max-width:210px}nav,section{gap:10px}h1{font-size:24px}</style>
+<header><h1>01 装置与当前光路</h1><small id="name">左右双金字塔</small></header>
+<section><button id="pick">加载 OBJ / STL</button><input id="model" type="file" accept=".obj,.stl" hidden><button id="demo">恢复左右双塔</button><label>模型最长边 <input id="size" type="number" min="10" max="160" step="any" value="106" style="width:5em">mm</label><label>镜对<select id="pairs"><option>4</option><option selected>6</option></select></label>
+<label>LED 帧/s<select id="fps"><option>3000</option><option selected>6000</option><option>9000</option></select></label>
+<label>机械转/s<select id="rps"><option>10</option><option>20</option><option selected>25</option><option>30</option></select></label>
+<label>瞳距 <input id="ipd" type="number" min="0" max="80" step="any" value="64" style="width:4em">mm</label>
+<label>相位细分<select id="sub"><option value="1">1×（实际帧）</option><option value="3">3×</option><option value="6" selected>6×</option></select></label>
+<label>内外镜间距 <input id="gap" type="number" min="30" max="90" step="any" value="70" style="width:6em">mm</label>
+<label>LED 到下层内镜（0°） <input id="ledGap" type="number" step="any" style="width:5em" aria-describedby="ledGapRange">mm <small id="ledGapRange"></small></label>
+<label><input id="envelope" type="checkbox" checked>扫掠体边界</label><label><input id="trail" type="checkbox" checked>叠加整圈虚像</label><button id="reset">回到眼位</button><button id="side">侧看装置</button></section>
+<main id="plot" aria-label="装置、屏上像素与可见虚像"><p>正在加载 Rust 光学模型…</p></main>
+<nav><button id="play">慢放</button><button id="prev" aria-label="上一个转角">←</button><label>转子角度<input id="frame" type="range" min="0" max="239" value="0"><output id="deg"></output></label><button id="next" aria-label="下一个转角">→</button>
+<button id="saveFig">导出当前 SVG</button><button id="saveData">导出整圈 CSV</button></nav>
+<footer>拖动旋转，滚轮缩放，Shift + 拖动平移。绘图相机独立于光学眼位。虚像中亮点为当前帧，淡点为整圈可见位置。</footer>
+<div role="status" id="status"></div>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+let wasm,count=0,timer=null;
+const home=()=>({yaw:-90,elev:wasm.eye_elevation(),z:3,x:0,y:-55});const side=()=>({yaw:20,elev:16,z:1,x:240,y:100});let cam=side(),drag=null,version=0,gap=70,size=106;
+const read=ptr=>new TextDecoder().decode(new Uint8Array(wasm.memory.buffer,ptr,wasm.text_len()));
+function output(kind){return read(wasm.render(+$('frame').value,cam.yaw,cam.elev,cam.z,cam.x,cam.y,+$('trail').checked,kind,+$('envelope').checked));}
+function draw(){const a=(360*+$('frame').value/count).toFixed(2)+'°';$('deg').textContent=a;$('frame').setAttribute('aria-valuetext',a);$('plot').innerHTML=output(0);}
+function stop(){clearInterval(timer);timer=null;$('play').textContent='慢放';}
+function setup(){stop();const eye=count && cam.yaw===-90 && cam.elev===wasm.eye_elevation();
+const pairs=+$('pairs').value,field=$('ledGap'),min=wasm.led_gap_min(pairs),max=wasm.led_gap_max();
+const entered=field.valueAsNumber,ledGap=Number.isFinite(entered)?Math.min(max,Math.max(min,entered)):min;
+field.min=min;field.max=max;field.value=ledGap;$('ledGapRange').textContent=`${min}–${max} mm`;
+if(Number.isFinite(entered)&&entered!==ledGap)$('status').textContent=`LED 间隙已限制到 ${ledGap} mm`;
+count=wasm.configure(pairs,+$('fps').value,+$('rps').value,gap,size,+$('ipd').value,+$('sub').value,ledGap);if(eye)cam.elev=wasm.eye_elevation();
+$('frame').max=count-1;$('frame').value=wasm.initial_frame();draw();}
+function step(d){$('frame').value=(+$('frame').value+d+count)%count;draw();}
+function save(kind){const name=`sweep-${$('name').textContent.replace(/[^\w.\-\u4e00-\u9fff]/g,'_')}-${size}mm-${$('pairs').value}p-${gap}mm-led${$('ledGap').value}mm-${$('fps').value}fps-${$('rps').value}rps`+(kind?'.csv':`-k${$('frame').value}.svg`);
+const data=output(kind);const bridge=window.webkit?.messageHandlers?.save;
+if(bridge){bridge.postMessage({name,data});return;}
+const url=URL.createObjectURL(new Blob([data],{type:kind?'text/csv;charset=utf-8':'image/svg+xml'}));
+const a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),5000);}
+(async()=>{try{
+const bytes=Uint8Array.from(atob('__WASM_BASE64__'),c=>c.charCodeAt(0));wasm=(await WebAssembly.instantiate(bytes,{})).instance.exports;setup();
+for(const id of ['pairs','fps','rps','sub','ledGap']) $(id).onchange=()=>{$('status').textContent='';setup();};
+$('ipd').onchange=()=>{const d=$('ipd').valueAsNumber;if(!Number.isFinite(d)||d<0||d>80)$('ipd').value=64;setup();};
+$('size').onchange=()=>{const v=$('size').valueAsNumber;if(!Number.isFinite(v)||v<10||v>160){$('size').value=size;$('status').textContent='模型最长边范围为 10–160 mm';return;}size=v;$('status').textContent='';setup();};
+$('gap').onchange=()=>{const g=$('gap').valueAsNumber;if(!Number.isFinite(g)||g<30||g>90){$('gap').value=gap;$('status').textContent='镜间距范围为 30–90 mm';return;}gap=g;$('status').textContent='';setup();};
+$('frame').oninput=()=>{stop();draw();};
+$('envelope').onchange=draw;$('trail').onchange=draw;$('reset').onclick=()=>{cam=home();draw();};
+$('side').onclick=()=>{cam=side();draw();};
+const plot=$('plot');plot.onpointerdown=e=>{drag={x:e.clientX,y:e.clientY};plot.setPointerCapture(e.pointerId);};
+plot.onpointermove=e=>{if(!drag)return;const dx=e.clientX-drag.x,dy=e.clientY-drag.y;drag={x:e.clientX,y:e.clientY};
+if(e.shiftKey){const s=1040/plot.clientWidth;cam.x+=dx*s;cam.y+=dy*s;}
+else{cam.yaw-=dx*.35;cam.elev=Math.max(-88,Math.min(88,cam.elev+dy*.35));}draw();};
+plot.onlostpointercapture=()=>{drag=null;};plot.onwheel=e=>{e.preventDefault();
+const k=Math.max(.45,Math.min(8,cam.z*Math.exp(-e.deltaY*.002)))/cam.z;
+const box=plot.getBoundingClientRect(), x=(e.clientX-box.left)*1040/box.width-510,y=(e.clientY-box.top)*570/box.height-285;
+cam.x=x+(cam.x-x)*k;cam.y=y+(cam.y-y)*k;cam.z*=k;draw();};
+$('demo').onclick=()=>{version++;wasm.load_mesh(2);$('name').textContent='左右双金字塔';$('size').value=size=106;cam=home();$('status').textContent='';setup();};
+$('pick').onclick=()=>$('model').click();
+$('model').onchange=async()=>{const file=$('model').files[0];if(!file)return;const id=++version;stop();
+try{if(!/\.(obj|stl)$/i.test(file.name)||file.size>6*1024*1024)throw Error('请选择 6 MiB 以内的 OBJ 或 STL');
+const data=new Uint8Array(await file.arrayBuffer());if(id!==version)return;
+const pos=wasm.input_space(data.length);new Uint8Array(wasm.memory.buffer,pos,data.length).set(data);
+const err=wasm.load_mesh(+/\.stl$/i.test(file.name));if(err)throw Error(read(err));
+$('name').textContent=file.name;$('status').textContent='';setup();
+}catch(e){$('status').textContent=String(e.message||e);}finally{$('model').value='';}};
+$('prev').onclick=()=>{stop();step(-1);};$('next').onclick=()=>{stop();step(1);};
+$('play').onclick=()=>{if(timer)stop();else{timer=setInterval(()=>step(1),100);$('play').textContent='暂停';}};
+$('saveFig').onclick=()=>save(0);$('saveData').onclick=()=>save(1);
+document.body.dataset.ready='1';
+}catch(e){$('status').textContent='模型加载失败：'+e;}})();
+</script></html>

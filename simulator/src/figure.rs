@@ -1,0 +1,263 @@
+use super::*;
+use std::fmt::Write;
+
+/// Orthographic diagram; the optical observer stays fixed when the diagram is orbited.
+pub fn svg(s: &Scan, k: usize, yaw: i32) -> String {
+    if yaw == -90 {
+        scene(s, k, -90., s.eye_elevation(), 3., 0., -55., true, true)
+    } else {
+        scene(s, k, yaw as f32, 16., 1., 175., 135., true, true)
+    }
+}
+#[allow(clippy::too_many_arguments)]
+pub fn scene(
+    s: &Scan,
+    k: usize,
+    yaw: f32,
+    elev: f32,
+    zoom: f32,
+    px: f32,
+    py: f32,
+    trail: bool,
+    envelope: bool,
+) -> String {
+    let f = &s.frames[k % s.frames.len()];
+    let (sy, cy) = yaw.to_radians().sin_cos();
+    let (se, ce) = elev.to_radians().sin_cos();
+    let right = Vec3::new(cy, sy, 0.);
+    let towards = Vec3::new(sy * ce, -cy * ce, se);
+    let up = towards.cross(right);
+    let screen = optics::led(&s.cfg);
+    let travel = 2. * (s.cfg.outer_radius - s.cfg.inner_radius);
+    let focus = screen.center + Vec3::X * travel;
+    let scale = 1.15 * zoom;
+    let proj = |p: Vec3| {
+        let d = p - focus;
+        let z = d.dot(towards);
+        (
+            510. + px + scale * d.dot(right),
+            285. + py - scale * d.dot(up),
+            z,
+        )
+    };
+    let shape = |verts: &[Vec3], style: &str, closed: bool| {
+        let mut path = String::new();
+        let mut depth = 0.;
+        for (i, &v) in verts.iter().enumerate() {
+            let (x, y, z) = proj(v);
+            depth += z;
+            write!(path, "{}{x:.2},{y:.2}", if i == 0 { 'M' } else { 'L' }).unwrap();
+        }
+        if closed {
+            path.push('Z')
+        }
+        (
+            depth / verts.len() as f32,
+            format!("<path d=\"{path}\" {style}/>"),
+        )
+    };
+    let mut layers = Vec::new();
+    for a in (-150..=300).step_by(50) {
+        let v = a as f32;
+        layers.push(shape(
+            &[Vec3::new(v, -130., -215.), Vec3::new(v, 130., -215.)],
+            "fill='none' stroke='#24333e'",
+            false,
+        ));
+    }
+    for a in (-100..=100).step_by(50) {
+        let v = a as f32;
+        layers.push(shape(
+            &[Vec3::new(-150., v, -215.), Vec3::new(300., v, -215.)],
+            "fill='none' stroke='#24333e'",
+            false,
+        ));
+    }
+    let mirrors = optics::mirrors(&s.cfg, f.phase);
+    for (i, m) in mirrors.iter().enumerate() {
+        let color = if i / 2 != f.pair {
+            "#527080"
+        } else if i % 2 == 0 {
+            "#56dbcb"
+        } else {
+            "#82aaff"
+        };
+        layers.push(shape(
+            &m.corners(),
+            &format!("fill='{color}' fill-opacity='0.09' stroke='{color}' stroke-width='1.4'"),
+            true,
+        ));
+    }
+    let shift = travel * mirrors[2 * f.pair].normal;
+    let virtual_corners = screen.corners().map(|p| p + shift);
+    let arc: Vec<_> = (0..=48)
+        .map(|i| {
+            let a = (i as f32 / 24. - 1.) * std::f32::consts::PI / s.cfg.pairs as f32;
+            screen.center + travel * Vec3::new(a.cos(), a.sin(), 0.)
+        })
+        .collect();
+    layers.push(shape(
+        &arc,
+        "id='centre-trajectory' fill='none' stroke='#ac92bf' stroke-dasharray='2 3'",
+        false,
+    ));
+    let mut panel = shape(
+        &screen.corners(),
+        "fill='#111c2b' stroke='#d4ecfa' stroke-width='2.1'",
+        true,
+    );
+    let du = screen.u * screen.width / SIDE as f32;
+    let dv = screen.v * screen.height / SIDE as f32;
+    let origin = screen.center - (screen.u * screen.width + screen.v * screen.height) * 0.5;
+    for i in (8..SIDE).step_by(8) {
+        let a = origin + du * i as f32;
+        let b = origin + dv * i as f32;
+        for e in [[a, a + dv * SIDE as f32], [b, b + du * SIDE as f32]] {
+            panel.1 += &shape(&e, "fill='none' stroke='#293a4b' stroke-width='.6'", false).1
+        }
+    }
+    panel.1.push_str("<g id='led-pixels'>");
+    for p in &f.pixels {
+        let a = origin + du * p.col as f32 + dv * p.row as f32;
+        panel.1 += &shape(
+            &[a, a + du, a + du + dv, a + dv],
+            &format!("fill='{}'", COLORS[p.band]),
+            true,
+        )
+        .1;
+    }
+    panel.1.push_str("</g>");
+    layers.push(panel);
+    let dot = |q: Vec3, band: usize, r: f32, opacity: f32| {
+        let (x, y, z) = proj(q);
+        (
+            z,
+            format!(
+                "<circle cx='{x:.2}' cy='{y:.2}' r='{:.2}' fill='{}' opacity='{opacity}'/>",
+                zoom * r,
+                COLORS[band]
+            ),
+        )
+    };
+    if trail {
+        for &(q, b) in &s.cloud {
+            layers.push(dot(q, b, 1., 0.52));
+        }
+    }
+    for p in &f.pixels {
+        if p.visible {
+            layers.push(dot(p.q, p.band, 1.8, 1.));
+        }
+    }
+    layers.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut o = String::from(
+        "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1040 570' font-family='system-ui,sans-serif'><rect width='1040' height='570' fill='#101922'/><defs><clipPath id='world'><rect x='0' y='0' width='1040' height='520'/></clipPath></defs><g clip-path='url(#world)'>",
+    );
+    for (_, l) in layers {
+        o += &l
+    }
+    if envelope {
+        // The scheduled mirror pairs repeat this same sector each revolution.
+        // Both end faces are limiting positions (not necessarily sampled frames).
+        let corners = screen.corners();
+        let end = arc.len() - 1;
+        o.push_str("<g id='sweep-envelope' fill='none' stroke='#59d7ed' stroke-width='1.3' stroke-linejoin='round'>");
+        for &j in &[0, end] {
+            let face = corners.map(|c| c + (arc[j] - screen.center));
+            for i in 0..4 {
+                o += &shape(&[face[i], face[(i + 1) % 4]], "", false).1;
+            }
+        }
+        for corner in corners {
+            let edge: Vec<_> = arc.iter().map(|p| corner + (*p - screen.center)).collect();
+            o += &shape(&edge, "", false).1;
+        }
+        let half = 180. / s.cfg.pairs as f32;
+        write!(o,"</g><text x='18' y='78' fill='#70e0f0' font-size='13'>青线：单对镜从 −{half:.0}° 扫到 +{half:.0}° 的虚屏边界</text>").unwrap();
+    }
+    o+=&shape(&virtual_corners,"id='virtual-screen' fill='none' stroke='#d8a0ff' stroke-width='1.8' stroke-dasharray='6 4'",true).1;
+    let at_eye = towards.dot((s.cfg.observer - focus).normalize()) > 0.9999999;
+    if let Some(r) = &f.ray {
+        let route = [r.eye, r.outer, r.inner, r.source];
+        o += &shape(
+            &route,
+            "fill='none' stroke='#ffcf69' stroke-width='1.6'",
+            false,
+        )
+        .1;
+        o += &shape(
+            &[r.outer, r.virtual_point],
+            "fill='none' stroke='#dda7ff' stroke-dasharray='4 5'",
+            false,
+        )
+        .1;
+    }
+    let tag = |p: Vec3, text: &str| {
+        let (x, y, _) = proj(p);
+        format!(
+            "<text x='{x:.1}' y='{y:.1}' fill='#c7dce7' stroke='#101922' stroke-width='3' paint-order='stroke' font-size='13'>{text}</text>"
+        )
+    };
+    o += &tag(screen.corners()[0] - screen.u * 6., "LED · 屏边 45°");
+    o += &tag(virtual_corners[2] + screen.u * 6., "虚屏 · 90 × 90 mm");
+    let (ex, ey, _) = proj(s.cfg.observer);
+    if at_eye {
+        write!(
+            o,
+            "<text x='18' y='27' font-size='14' fill='#c7dce7'>眼位视图 · 向下 {:.1}°</text>",
+            s.eye_elevation()
+        )
+        .unwrap();
+    } else if (25. ..1000.).contains(&ex) && (18. ..505.).contains(&ey) {
+        let [l, r] = Scan::pupils(&s.cfg);
+        o += &tag(l.observer, "● 左眼");
+        o += &tag(r.observer, "● 右眼");
+    } else if let Some(r) = &f.ray {
+        let (x, y, _) = proj(r.outer);
+        let dx = ex - x;
+        let dy = ey - y;
+        let t = ((if dx >= 0. { 950. } else { 25. } - x) / dx)
+            .min((if dy >= 0. { 500. } else { 24. } - y) / dy);
+        if (0. ..1.).contains(&t) {
+            write!(
+                o,
+                "<text x='{:.1}' y='{:.1}' fill='#ffcf69' font-size='12'>至眼位</text>",
+                x + t * dx,
+                y + t * dy
+            )
+            .unwrap();
+        }
+    }
+    let count = |bit| f.pixels.iter().filter(|p| p.eyes & bit != 0).count();
+    let step = 360. / s.frames.len() as f32;
+    let angle = |i: usize| {
+        ((i as f32 * step + 360. * f.pair as f32 / s.cfg.pairs as f32 + 180.).rem_euclid(360.))
+            - 180.
+    };
+    let mut phases: Vec<_> = s
+        .frames
+        .iter()
+        .enumerate()
+        .filter(|(_, g)| g.pair == f.pair)
+        .map(|(i, g)| (angle(i), g.screen_visible))
+        .collect();
+    phases.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut ranges = Vec::new();
+    for group in phases.chunk_by(|a, b| a.1 == b.1) {
+        if group[0].1 {
+            ranges.push(format!(
+                "{:+.2}° 至 {:+.2}°",
+                group[0].0,
+                group.last().unwrap().0
+            ));
+        }
+    }
+    let visible = if ranges.is_empty() {
+        "无".into()
+    } else {
+        ranges.join("；")
+    };
+    write!(o,"</g><path d='M0 520H1040' stroke='#304653'/><g fill='#aec6d4' font-size='14'><text x='18' y='543'>转子 {:.2}°　镜对 #{} 当前 {:+.2}°　每步 {:.2}°　可见像素：左 {} / 右 {} / 并集 {}</text><text x='765' y='543'>黄线：光路　紫虚线：反向延长</text></g>",f.phase.to_degrees(),f.pair+1,angle(k%s.frames.len()),step,count(1u8),count(2u8),count(3u8)).unwrap();
+    write!(o,"<text x='18' y='564' fill='#aec6d4' font-size='12'>屏幕可见转角：{visible}（假设 LED 全亮，至少一眼可见一部分）</text></svg>").unwrap();
+    o
+}

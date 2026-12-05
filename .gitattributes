@@ -1,0 +1,2 @@
+# Datasheets and schematics are binary, even when a PDF contains mostly ASCII.
+*.pdf binary

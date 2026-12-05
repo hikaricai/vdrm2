@@ -1,0 +1,20 @@
+# Decoder sources, manifests, hand-written command lists and docs are kept.
+# CSV files at the capture root are exported waveform/decoder data.
+/*.csv
+
+# Preserve the reference captures and exports already tracked before the move.
+!/260314-1125fps.dsl
+!/260314-234940-5000fps.dsl
+!/260315-121735-led_ch8.dsl
+!/cmds.csv
+!/decoder--241212-173915.csv
+!/decoder--umini-full-gray-rgb.csv
+!/icnd2069/261024_100m_20ms.dsl
+!/icnd2069/261024_100m_20ms.decoded.jsonl
+!/icnd2069/261024_100m_20ms.decoded.txt
+!/icnd2069/261024_100m_20ms.summary.json
+!/icnd2069/261024_250m_2s.dsl
+!/icnd2069/261024_50m_start_10s.dsl
+
+# Temporary verification metadata from PDF-to-Markdown extraction.
+/**/*.assets/verification.json

@@ -19,7 +19,14 @@ build-src/
 build-open/
 dist/
 out/
+# Simulator snapshots regenerated from the Rust CLI.
+/simulator/figures/default-frame.svg
+/simulator/figures/sweep-volume.svg
+# Full-page renders duplicate the original PDF; keep extracted diagrams.
+/research/dsview/icnd2069/*-Olympian.assets/page-[0-9][0-9].png
+/research/dsview/icnd2069/Chipone-2025-产品选型手册-CN.pdf
 .pio/
+cmake-build-*/
 CMakeFiles/
 CMakeCache.txt
 cmake_install.cmake
@@ -63,6 +70,7 @@ node_modules/
 htmlcov/
 
 # Raw acquisitions, generated analysis and disposable logs.
+logs/
 *.dsl
 *.sr
 *.pcap
@@ -80,7 +88,9 @@ htmlcov/
 *.heic
 
 # Local media inputs and bundles; documentation images remain eligible.
-imgs/
+/research/imgs/
+/research/rp2350/imgs/
+/research/mbi5264/imgs/
 *.zip
 *.tgz
 *.tar
@@ -90,3 +100,5 @@ imgs/
 
 # Cargo.lock and other dependency lockfiles are intentionally tracked.
 # Do not ignore .cargo/: it contains project build/target configuration.
+# The old mbi5264 directory has only local outputs and no Cargo.toml.
+/research/mbi5264/Cargo.lock

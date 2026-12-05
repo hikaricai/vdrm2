@@ -1,0 +1,383 @@
+diff --git a/icnd2069/rp2350/build.rs b/icnd2069/rp2350/build.rs
+index 718f4e1..9e24a22 100644
+--- a/icnd2069/rp2350/build.rs
++++ b/icnd2069/rp2350/build.rs
+@@ -13,6 +13,10 @@ struct Config {
+     chains: u8,
+     #[serde(default)]
+     cfg_chains: Option<u8>,
++    #[serde(default)]
++    cfg_pre_clr_chains: u8,
++    #[serde(default)]
++    row_on_cfg: bool,
+     dclk_mhz: f64,
+     #[serde(default)]
+     cfg_dclk_mhz: Option<f64>,
+@@ -88,6 +92,7 @@ fn main() {
+     assert!((1..=8).contains(&config.chains), "config.json: chains must be 1..=8");
+     let cfg_chains = config.cfg_chains.unwrap_or(config.chains);
+     assert!((1..=8).contains(&cfg_chains), "config.json: cfg_chains must be 1..=8");
++    assert!(config.cfg_pre_clr_chains <= 64, "config.json: cfg_pre_clr_chains must be 0..=64");
+     assert!(matches!(config.color.as_str(), "r" | "g" | "b" | "rg" | "rb" | "gb" | "rgb"),
+         "config.json: color must be r, g, b, rg, rb, gb or rgb");
+     let (pattern_kind, pattern_variant, target_channel) = if config.pattern == "diagonal" {
+@@ -162,6 +167,8 @@ fn main() {
+     println!("cargo:rustc-env=ICND2069_CONFIG_INTERVAL={}", config.config_interval);
+     println!("cargo:rustc-env=ICND2069_CHAIN_COPIES={}", config.chains);
+     println!("cargo:rustc-env=ICND2069_CFG_CHAIN_COPIES={cfg_chains}");
++    println!("cargo:rustc-env=ICND2069_CFG_PRE_CLR_CHAINS={}", config.cfg_pre_clr_chains);
++    println!("cargo:rustc-env=ICND2069_ROW_ON_CFG={}", u8::from(config.row_on_cfg));
+     println!("cargo:rustc-env=ICND2069_DCLK_MHZ={}", config.dclk_mhz);
+     println!("cargo:rustc-env=ICND2069_CFG_DCLK_HZ={}", cfg_dclk_hz.round() as u32);
+     println!("cargo:rustc-env=ICND2069_GCLK_HZ={gclk_hz}");
+diff --git a/icnd2069/rp2350/src/driver.rs b/icnd2069/rp2350/src/driver.rs
+index ed0fab7..a93a227 100644
+--- a/icnd2069/rp2350/src/driver.rs
++++ b/icnd2069/rp2350/src/driver.rs
+@@ -59,6 +59,7 @@ impl Driver {
+         head_words: usize,
+         tail: &'static [u32],
+         row_runs: &'static [u32],
++        config_row_runs: &'static [u32],
+         descriptors: &'static mut [u32; 24],
+         row_descriptors: &'static mut [u32; 16],
+         first_runs: &'static mut [u32; 2],
+@@ -72,7 +73,7 @@ impl Driver {
+         // These six channels are exclusively owned. The scheduler owns all
+         // mutable descriptors after this call; waveform samples stay immutable.
+         unsafe {
+-            crate::scheduler::start(heads, head_words, tail, row_runs,
++            crate::scheduler::start(heads, head_words, tail, row_runs, config_row_runs,
+                 descriptors, row_descriptors, first_runs, restart);
+         }
+         // Clear setup history before streaming; later TXSTALL means DCLK
+diff --git a/icnd2069/rp2350/src/main.rs b/icnd2069/rp2350/src/main.rs
+index ac485a4..a353f8a 100644
+--- a/icnd2069/rp2350/src/main.rs
++++ b/icnd2069/rp2350/src/main.rs
+@@ -20,6 +20,8 @@ static TAIL: ConstStaticCell<[u32; protocol::TAIL_WORDS]> =
+     ConstStaticCell::new([0; protocol::TAIL_WORDS]);
+ static ROW_RUNS: ConstStaticCell<[u32; protocol::ROW_RUN_COUNT]> =
+     ConstStaticCell::new([0; protocol::ROW_RUN_COUNT]);
++static CONFIG_ROW_RUNS: ConstStaticCell<[u32; protocol::CONFIG_ROW_RUN_COUNT]> =
++    ConstStaticCell::new([0; protocol::CONFIG_ROW_RUN_COUNT]);
+ static DESCRIPTORS: ConstStaticCell<[u32; 24]> = ConstStaticCell::new([0; 24]);
+ static ROW_DESCRIPTORS: ConstStaticCell<[u32; 16]> = ConstStaticCell::new([0; 16]);
+ static FIRST_RUNS: ConstStaticCell<[u32; 2]> = ConstStaticCell::new([0; 2]);
+@@ -71,10 +73,21 @@ async fn main(_spawner: Spawner) {
+     let tail = TAIL.take();
+     let row_runs = ROW_RUNS.take();
+     protocol::encode_row_runs(row_runs);
++    let config_row_runs = CONFIG_ROW_RUNS.take();
++    protocol::encode_config_row_runs(config_row_runs, row_runs);
++    let config_row_runs: &'static [u32] = if protocol::ROW_ON_CFG {
++        row_runs
++    } else {
++        config_row_runs
++    };
+     let row_pulses = row_runs.iter().filter(|run| **run & 1 != 0).count();
+     assert_eq!(row_pulses, protocol::ROWS * protocol::SCAN_REPEATS);
+-    let image = protocol::pattern_frame_range(PATTERN, GRAY_RANGE);
+-    protocol::encode_split(heads, tail, &image);
++    {
++        // Drop the temporary image before any await, keeping it out of the
++        // executor task arena (54 x 90 pixels already require 9720 bytes).
++        let image = protocol::pattern_frame_range(PATTERN, GRAY_RANGE);
++        protocol::encode_split(heads, tail, &image);
++    }
+     rtt_target::rprintln!(
+         "ICND2069: chain={}, {}x{}, groups={}, DCLK={} Hz, frame={} clocks",
+         protocol::CHAIN_COPIES, protocol::TOTAL_CHANNELS, protocol::ROWS, protocol::GROUPS,
+@@ -84,6 +97,11 @@ async fn main(_spawner: Spawner) {
+     rtt_target::rprintln!("configuration chains={}, DCLK={} Hz; data chains={}, DCLK={} Hz",
+         protocol::CFG_CHAIN_COPIES, protocol::CFG_DCLK_HZ,
+         protocol::CHAIN_COPIES, protocol::DCLK_HZ);
++    rtt_target::rprintln!("configuration preclear per WR_CFG={} zero clocks ({} chip equivalents); RT5990 clear={} rows",
++        protocol::CFG_PRE_CLR_DCLKS, protocol::CFG_PRE_CLR_DCLKS / 16, protocol::RT5990_CLEAR_ROWS);
++    rtt_target::rprintln!("row_on_cfg={}, configuration frame VSYNC={}, ROW pulses={}",
++        protocol::ROW_ON_CFG, protocol::ROW_ON_CFG,
++        config_row_runs.iter().filter(|run| **run & 1 != 0).count());
+     rtt_target::rprintln!("RGB1=GP5/4/3, RGB2=GP11/10/9, RGB3=GP2/1/0, RGB4=GP8/7/6");
+     rtt_target::rprintln!("color={}, gray GPIO mask=0x{:03x} (same image on all four groups)",
+         protocol::COLOR, protocol::GRAY_SIN);
+@@ -175,7 +193,7 @@ async fn main(_spawner: Spawner) {
+     }
+     Timer::after_millis(100).await;
+     driver.start_scheduled(
+-        heads, protocol::HEAD_WORDS, tail, row_runs, DESCRIPTORS.take(),
++        heads, protocol::HEAD_WORDS, tail, row_runs, config_row_runs, DESCRIPTORS.take(),
+         ROW_DESCRIPTORS.take(), FIRST_RUNS.take(), RESTART.take(),
+         p.DMA_CH2, p.DMA_CH3, p.DMA_CH4, p.DMA_CH5,
+     );
+diff --git a/icnd2069/rp2350/src/protocol.rs b/icnd2069/rp2350/src/protocol.rs
+index 76521d2..03130dc 100644
+--- a/icnd2069/rp2350/src/protocol.rs
++++ b/icnd2069/rp2350/src/protocol.rs
+@@ -200,41 +200,10 @@ pub const GCLK_HZ_ASSUMING_N1: u32 = {
+     }
+     (dclk * p / m) as u32
+ };
+-// Guide p.14-15: ceil((2*0E + 4*07 + 2*0F + 2*0D)/R) + 1 + E,
+-// E=2 minimum. Use the longest RGB timing and retain at least 60 DCLK.
++// External scan timing is independent of the chip's PWM/PLL registers.
++// keep_scan_time may instead fit all rows into the gray-loading window.
+ // ROW high remains 12 DCLK for the first pulse and four thereafter.
+-// Recalculate at every DCLK preset: slower GCLK / wider PWM can require
+-// more than 60 DCLK, in which case the complete scan and frame grow too.
+-pub const BASE_ROW_DCLKS: usize = {
+-    let mut ticks = [0usize; 3];
+-    let mut i = 0;
+-    while i < REGISTERS.len() {
+-        let (address, values) = REGISTERS[i];
+-        let (mask, factor) = match address {
+-            0x07 => (0xff, 4),
+-            0x0d | 0x0e => (0x1f, 2),
+-            0x0f => (0x0f, 2),
+-            _ => (0, 0),
+-        };
+-        let mut color = 0;
+-        while color < 3 {
+-            ticks[color] += (values[color] & mask) as usize * factor;
+-            color += 1;
+-        }
+-        i += 1;
+-    }
+-    let mut period = 60;
+-    let mut color = 0;
+-    while color < 3 {
+-        let required = (ticks[color] * PLL_M as usize + PLL_P as usize - 1)
+-            / PLL_P as usize + 3;
+-        if required > period {
+-            period = required;
+-        }
+-        color += 1;
+-    }
+-    period
+-};
++pub const BASE_ROW_DCLKS: usize = 60;
+ // Software input limit retained from the saved NOVA image. This is NOT a
+ // calibrated PWM full scale. The previous 40-scan capture saturated by 512;
+ // the new 16-scan/full-config mode must be measured independently.
+@@ -260,6 +229,25 @@ pub const CFG_CHAIN_COPIES: usize = {
+     copies
+ };
+ pub const CFG_TRANSFER_DCLKS: usize = 16 * CFG_CHAIN_COPIES;
++/// Extra zero-valued 16-bit chip equivalents before each WR_CFG.
++pub const CFG_PRE_CLR_DCLKS: usize = {
++    let chains = match option_env!("ICND2069_CFG_PRE_CLR_CHAINS") {
++        Some(value) => unsigned_setting(value) as usize,
++        None => 0,
++    };
++    assert!(chains <= 64, "cfg_pre_clr_chains must be 0..=64");
++    chains * 16
++};
++pub const CFG_WRITE_DCLKS: usize = CFG_PRE_CLR_DCLKS + CFG_TRANSFER_DCLKS;
++/// Whether the configuration frame may issue VSYNC and scan.
++pub const ROW_ON_CFG: bool = match option_env!("ICND2069_ROW_ON_CFG") {
++    Some(value) => match value.as_bytes() {
++        b"0" => false,
++        b"1" => true,
++        _ => panic!("row_on_cfg must be boolean"),
++    },
++    None => false,
++};
+ /// Logical image width excludes each chip's unconnected OUT15.
+ pub const TOTAL_CHANNELS: usize = LED_CHANNELS * CHAIN_COPIES;
+ // Starting with a cleared chain, shift one gray byte and move it to the
+@@ -390,7 +378,7 @@ const fn select_bit(selected: bool) -> u32 {
+ pub const PARK: u32 = blank(false) | select_bit(false);
+ pub const VSYNC: usize = 3;
+ pub const WR_CFG: usize = 5;
+-pub const ENABLE: usize = 11;
++pub const EN_OP: usize = 11;
+ pub const PRE_ACT: usize = 14;
+ 
+ // R/G/B values from dsview/icnd2069/ICND2069-抓包寄存器汇总.md (B/C).
+@@ -478,7 +466,18 @@ pub const CONFIG_INTERVAL: u32 = match option_env!("ICND2069_CONFIG_INTERVAL") {
+ // One word per clock. Keep the same 34-clock prefix and even clock boundary
+ // as the former packed format, so configuration skipping preserves timing.
+ pub const COMMON_PREFIX_WORDS: usize = 34;
+-pub const CONFIG_END_WORDS: usize = (49 + CONFIG_WRITES * (8 + CFG_TRANSFER_DCLKS) + 1) & !1;
++/// Suppress the display-buffer switch during a configuration-only frame.
++/// Keep all prefix clocks so both DMA streams retain their original timing.
++pub static CONFIG_IDLE_PREFIX: [u32; COMMON_PREFIX_WORDS] = [PARK; COMMON_PREFIX_WORDS];
++/// Physical RT5990 chain, independent of the configured ICND2069 scan rows.
++pub const RT5990_CLEAR_ROWS: usize = 160;
++/// Two setup clocks, 160 LCK pulses (two high/two low), two trailing clocks.
++/// SIN/LE also stay zero here; each ICND2069 write has its own extra preclear.
++pub const RT5990_CLEAR_DCLKS: usize = 4 + RT5990_CLEAR_ROWS * 4;
++pub const CONFIG_COMMAND_START: usize = COMMON_PREFIX_WORDS + RT5990_CLEAR_DCLKS;
++pub const DATA_START: usize = CONFIG_COMMAND_START + 29
++    + CONFIG_WRITES * (8 + CFG_WRITE_DCLKS);
++pub const CONFIG_END_WORDS: usize = (DATA_START + 1) & !1;
+ pub const CONFIG_SKIP_DCLKS: usize = CONFIG_END_WORDS - COMMON_PREFIX_WORDS;
+ /// Full-frame duration in PIO cycles, including slow configuration clocks.
+ pub const CONFIG_FRAME_PIO_CYCLES: u64 = FRAME_DCLKS as u64 * PIO_CYCLES_PER_DCLK as u64
+@@ -518,7 +517,7 @@ pub const LATCH_EXTRA_DCLKS: usize = {
+ // before the next repeated latch, so it is deliberately absent.
+ pub const DATA_INTER_ROW_DCLKS: usize = if SHORT_DATA { 0 } else { ROWS - 1 };
+ pub const DATA_PAYLOAD_END: usize =
+-    49 + CONFIG_WRITES * (8 + CFG_TRANSFER_DCLKS)
++    DATA_START
+         + DATA_PREFIX_DCLKS + ROWS * DATA_ROW_DCLKS + DATA_INTER_ROW_DCLKS
+         + LATCH_EXTRA_DCLKS;
+ // Preserve the previous even-clock head boundary and PARK padding.
+@@ -552,6 +551,7 @@ pub const NORMAL_FRAME_DCLKS: usize = FRAME_DCLKS - CONFIG_SKIP_DCLKS;
+ pub const HEAD_WORDS: usize = DATA_END;
+ pub const TAIL_WORDS: usize = FRAME_WORDS - HEAD_WORDS;
+ pub const ROW_RUN_COUNT: usize = GROUPS * ROWS * 2 + 1;
++pub const CONFIG_ROW_RUN_COUNT: usize = if ROW_ON_CFG { 0 } else { ROW_RUN_COUNT };
+ pub const VSYNC_FALL: usize = 8;
+ pub const fn row_start(index: usize) -> usize {
+     FIRST_ROW + index * SCAN_DCLKS / (GROUPS * ROWS)
+@@ -574,8 +574,7 @@ pub const GRAY_SWEEP: &[u16] = if CONTINUOUS_LATCH { &[
+ pub fn update_white(words: &mut [u32], gray: u16) {
+     assert!(gray <= MAX_GRAY_INPUT);
+     if SHORT_DATA {
+-        let mut row_start = 49 + CONFIG_WRITES * (8 + CFG_TRANSFER_DCLKS)
+-            + DATA_PREFIX_DCLKS;
++        let mut row_start = DATA_START + DATA_PREFIX_DCLKS;
+         for row in 0..ROWS {
+             let target = latch_target(row);
+             let before_target = (CHANNELS - 1 - target) * (REPEAT_LATCH_GAP + 1);
+@@ -592,7 +591,7 @@ pub fn update_white(words: &mut [u32], gray: u16) {
+         assert_eq!(row_start, DATA_PAYLOAD_END);
+         return;
+     }
+-    let mut start = 49 + CONFIG_WRITES * (8 + CFG_TRANSFER_DCLKS);
++    let mut start = DATA_START;
+     for row in 0..ROWS {
+         for transfer in 0..CHANNELS {
+             start += usize::from(row != 0 && transfer == 0);
+@@ -676,7 +675,7 @@ impl<'a> Waveform<'a> {
+         }
+     }
+     fn shift_config_rgb(&mut self, values: [u16; 3], gap: usize) {
+-        self.hold(PARK, gap);
++        self.hold(PARK, gap + CFG_PRE_CLR_DCLKS);
+         for copy in 0..CFG_CHAIN_COPIES {
+             for bit in (0..16).rev() {
+                 let data = rgb_bit(values, bit);
+@@ -790,11 +789,22 @@ pub fn encode_split(head: &mut [u32], tail: &mut [u32], frame: &Frame) {
+ }
+ 
+ fn encode_wave(wave: &mut Waveform<'_>, frame: &Frame, rotating: Option<[u16; 3]>) -> usize {
+-    // Exact rising-edge coordinates from the reference: falls 8, 31, 48.
+     wave.command_at(5, VSYNC);
+-    wave.command_at(20, ENABLE);
+-    wave.command_at(34, PRE_ACT);
+-    wave.shift_config(0x00aa, 9); // first WR_CFG falls at 57+CFG_TRANSFER_DCLKS.
++    wave.hold(PARK, COMMON_PREFIX_WORDS - wave.clocks);
++    // LCK shifts the RT5990 chain; ICND2069 ROW stays low throughout.
++    // Blank while flushing old selections, with DIN, SIN and LE held low.
++    let clear = blank(true) | select_bit(false);
++    wave.hold(clear, 2);
++    for _ in 0..RT5990_CLEAR_ROWS {
++        wave.hold(clear | LCK, 2);
++        wave.hold(clear, 2);
++    }
++    wave.hold(clear, 2);
++    // Both clearing and EN_OP belong to the skipped configuration segment.
++    // Enable before PRE_ACT so it cannot cancel configuration access.
++    wave.command_at(CONFIG_COMMAND_START, EN_OP);
++    wave.command_at(CONFIG_COMMAND_START + 14, PRE_ACT);
++    wave.shift_config(0x00aa, 9);
+     wave.shift_config(0x01aa, 8);
+     if let Some(value) = rotating {
+         wave.shift_config_rgb(value, 8);
+@@ -887,6 +897,14 @@ pub fn encode_row_runs(words: &mut [u32; ROW_RUN_COUNT]) {
+     words[ROW_RUN_COUNT - 1] = ((FRAME_DCLKS - position - 1) as u32) << 1;
+ }
+ 
++/// Keep every run duration and DMA/FIFO cadence, but hold ROW low all frame.
++pub fn encode_config_row_runs(words: &mut [u32], normal: &[u32; ROW_RUN_COUNT]) {
++    assert_eq!(words.len(), CONFIG_ROW_RUN_COUNT);
++    for (word, &run) in words.iter_mut().zip(normal) {
++        *word = run & !1;
++    }
++}
++
+ pub fn rotation_word(index: usize) -> [u16; 3] {
+     match index % (REGISTERS.len() + 2) {
+         0 => [0x0055; 3],
+@@ -906,10 +924,10 @@ pub fn startup_reset(words: &mut [u32]) {
+ }
+ 
+ pub fn update_rotation(words: &mut [u32], value: [u16; 3]) {
+-    // First transfer starts at 57, with an 8-DCLK gap between transfers.
++    // First configuration word follows EN_OP, PRE_ACT and their gaps (37 clocks).
+     // Derive the third word's position for the configured chain length.
+     // Only SIN changes. Preserve LE and the overlapping ROW controls.
+-    let start = 57 + 2 * (CFG_TRANSFER_DCLKS + 8);
++    let start = CONFIG_COMMAND_START + 37 + CFG_PRE_CLR_DCLKS + 2 * (CFG_WRITE_DCLKS + 8);
+     for t in start..start + CFG_TRANSFER_DCLKS {
+         let bit = 15 - (t - start) % 16;
+         let mask = SIN;
+diff --git a/icnd2069/rp2350/src/scheduler.rs b/icnd2069/rp2350/src/scheduler.rs
+index 22bdd7a..46a44ed 100644
+--- a/icnd2069/rp2350/src/scheduler.rs
++++ b/icnd2069/rp2350/src/scheduler.rs
+@@ -40,6 +40,9 @@ mod hardware {
+         heads: *const u32,
+         head_words: usize,
+         descriptors: *mut u32,
++        row_descriptors: *mut u32,
++        row_runs: *const u32,
++        config_row_runs: *const u32,
+         first_runs: *mut u32,
+         full_first_run: u32,
+     }
+@@ -49,16 +52,27 @@ mod hardware {
+     impl State {
+         unsafe fn prepare(&mut self, bank: usize) {
+             let (full, gray) = self.cursor.next();
++            // After the preceding frame is written, enter configuration
++            // without a buffer swap or another ROW scan.
++            let scan = !full || protocol::ROW_ON_CFG;
+             let offset = if full {
+                 protocol::COMMON_PREFIX_WORDS
+             } else {
+                 protocol::CONFIG_END_WORDS
+             };
+             let middle = self.descriptors.add(bank * 12 + 4);
++            let prefix = if scan {
++                self.heads
++            } else {
++                protocol::CONFIG_IDLE_PREFIX.as_ptr()
++            };
++            write_volatile(self.descriptors.add(bank * 12 + 3), prefix as u32);
+             write_volatile(middle.add(2), (self.head_words - offset) as u32);
+             write_volatile(middle.add(3), self.heads.add(gray * self.head_words + offset) as u32);
+             write_volatile(self.first_runs.add(bank), self.full_first_run
+                 - if full { 0 } else { (protocol::CONFIG_SKIP_DCLKS as u32) << 1 });
++            let row_runs = if scan { self.row_runs } else { self.config_row_runs };
++            write_volatile(self.row_descriptors.add(bank * 8 + 7), row_runs.add(1) as u32);
+             compiler_fence(Ordering::SeqCst);
+             cortex_m::asm::dmb();
+         }
+@@ -86,6 +100,7 @@ mod hardware {
+         head_words: usize,
+         tail: &'static [u32],
+         row_runs: &'static [u32],
++        config_row_runs: &'static [u32],
+         descriptors: &'static mut [u32; 24],
+         row_descriptors: &'static mut [u32; 16],
+         first_runs: &'static mut [u32; 2],
+@@ -94,6 +109,8 @@ mod hardware {
+         assert!(heads.len() % head_words == 0);
+         assert!(head_words > protocol::CONFIG_END_WORDS);
+         assert!(row_runs.len() == protocol::ROW_RUN_COUNT && !tail.is_empty());
++        assert_eq!(config_row_runs.len(), row_runs.len());
++        assert_eq!(config_row_runs[0], row_runs[0]);
+         pac::DMA.inte(0).modify(|v| *v &= !0x3f);
+         pac::DMA.inte(1).modify(|v| *v &= !0x3f);
+         pac::DMA.ints(1).write_value(0x3f);
+@@ -143,6 +160,8 @@ mod hardware {
+             cursor: Cursor::new(protocol::CONFIG_INTERVAL, heads.len() / head_words),
+             bank: 0, heads: heads.as_ptr(), head_words,
+             descriptors: descriptors.as_mut_ptr(),
++            row_descriptors: row_descriptors.as_mut_ptr(),
++            row_runs: row_runs.as_ptr(), config_row_runs: config_row_runs.as_ptr(),
+             first_runs: first_runs.as_mut_ptr(), full_first_run: row_runs[0],
+         };
+         state.prepare(0);

@@ -1,0 +1,24 @@
+# Eye coordinates: x right, z up, -y toward the observer.
+# Square bases parallel to the eye view; both apexes point out of the image.
+o left
+v -42 16 -20
+v -2 16 -20
+v -2 16 20
+v -42 16 20
+v -22 -16 0
+f 1 2 5
+f 2 3 5
+f 3 4 5
+f 4 1 5
+f 4 3 2 1
+o right
+v 2 16 -20
+v 42 16 -20
+v 42 16 20
+v 2 16 20
+v 22 -16 0
+f 6 7 10
+f 7 8 10
+f 8 9 10
+f 9 6 10
+f 9 8 7 6

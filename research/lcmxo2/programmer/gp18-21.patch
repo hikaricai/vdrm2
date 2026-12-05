@@ -1,0 +1,23 @@
+diff --git a/dirtyJtagConfig.h b/dirtyJtagConfig.h
+index 5a18054..a6c59d7 100644
+--- a/dirtyJtagConfig.h
++++ b/dirtyJtagConfig.h
+@@ -62,12 +62,13 @@
+ 
+ #if ( BOARD_TYPE == BOARD_PICO )
+ 
+-#define PIN_TDI 16 
+-#define PIN_TDO 17
++#define PIN_TDI 20
++#define PIN_TDO 19
+ #define PIN_TCK 18
+-#define PIN_TMS 19
+-#define PIN_RST 20
+-#define PIN_TRST 21
++#define PIN_TMS 21
++// Unused by the MachXO2 connection; keep separate from TDI/TMS.
++#define PIN_RST 16
++#define PIN_TRST 17
+ 
+ #define LED_INVERTED   0
+ #define PIN_LED_TX     25
