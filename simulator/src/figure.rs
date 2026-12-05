@@ -128,25 +128,25 @@ pub fn scene(
     }
     panel.1.push_str("</g>");
     layers.push(panel);
-    let dot = |q: Vec3, band: usize, r: f32, opacity: f32| {
+    let dot = |q: Vec3, band: usize| {
         let (x, y, z) = proj(q);
         (
             z,
             format!(
-                "<circle cx='{x:.2}' cy='{y:.2}' r='{:.2}' fill='{}' opacity='{opacity}'/>",
-                zoom * r,
+                "<rect class='virtual-pixel' x='{:.0}' y='{:.0}' width='1' height='1' fill='{}' shape-rendering='crispEdges'/>",
+                x.floor(),
+                y.floor(),
                 COLORS[band]
             ),
         )
     };
     if trail {
         for &(q, b) in &s.cloud {
-            layers.push(dot(q, b, 1., 0.52));
+            layers.push(dot(q, b));
         }
-    }
-    for p in &f.pixels {
-        if p.visible {
-            layers.push(dot(p.q, p.band, 1.8, 1.));
+    } else {
+        for p in f.pixels.iter().filter(|p| p.visible) {
+            layers.push(dot(p.q, p.band));
         }
     }
     layers.sort_by(|a, b| a.0.total_cmp(&b.0));

@@ -16,7 +16,7 @@
 <main id="plot" aria-label="装置、屏上像素与可见虚像"><p>正在加载 Rust 光学模型…</p></main>
 <nav><button id="play">慢放</button><button id="prev" aria-label="上一个转角">←</button><label>转子角度<input id="frame" type="range" min="0" max="239" value="0"><output id="deg"></output></label><button id="next" aria-label="下一个转角">→</button>
 <button id="saveFig">导出当前 SVG</button><button id="saveData">导出整圈 CSV</button></nav>
-<footer>拖动旋转，滚轮缩放，Shift + 拖动平移。绘图相机独立于光学眼位。虚像中亮点为当前帧，淡点为整圈可见位置。</footer>
+<footer>拖动旋转，滚轮缩放，Shift + 拖动平移。绘图相机独立于光学眼位。虚像以清晰像素点显示；关闭整圈叠加可单看当前转角。</footer>
 <div role="status" id="status"></div>
 <script>
 'use strict';
