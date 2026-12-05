@@ -118,7 +118,7 @@ impl Scan {
             ipd,
             subdivisions,
             led_gap,
-            false,
+            0,
         )
     }
     #[allow(clippy::too_many_arguments)]
@@ -132,7 +132,7 @@ impl Scan {
         ipd: f32,
         subdivisions: usize,
         led_gap: f32,
-        reversed: bool,
+        layout: u32,
     ) -> Self {
         assert!((0. ..=80.).contains(&ipd) && [1, 3, 6].contains(&subdivisions));
         assert!(
@@ -165,8 +165,9 @@ impl Scan {
             .map(|p| p.x)
             .fold(f32::INFINITY, f32::min);
         cfg.led_center.x = cfg.inner_radius + led_gap - near;
-        if reversed {
-            cfg.reversed = true;
+        if layout != 0 {
+            cfg.reversed = layout == 1;
+            cfg.single = layout == 2;
             std::mem::swap(&mut cfg.inner_z, &mut cfg.outer_z);
             std::mem::swap(&mut cfg.inner_height, &mut cfg.outer_height);
             // Keep the screen inside the circle inscribed in the lower mirror ring.
@@ -177,13 +178,16 @@ impl Scan {
                 0.,
                 100.,
             );
+            if cfg.single {
+                cfg.observer = Vec3::new(0., 0., cfg.outer_z + cfg.outer_height * 0.5 + 40.);
+            }
         }
         Self::compute(cfg, fps, rps, model)
     }
     fn compute(cfg: Config, fps: usize, rps: usize, model: &mesh::Mesh) -> Self {
         let pairs = cfg.pairs;
         let screen = optics::led(&cfg);
-        let virtual_center = screen.center + Vec3::X * optics::virtual_travel(&cfg);
+        let virtual_center = optics::image_point(&cfg, Vec3::X, screen.center);
         // The object faces the observer, independently of how the LED is mounted.
         let toward_eye = (cfg.observer - virtual_center).normalize();
         let right = Vec3::Z.cross(toward_eye).normalize();
@@ -231,7 +235,7 @@ impl Scan {
                 } else {
                     3
                 };
-                (t.map(|p| basis(p - screen.center)), color as u8 + 1)
+                (t, t.map(|p| basis(p - screen.center)), color as u8 + 1)
             })
             .collect();
         let frames: Vec<Frame> = (0..n)
@@ -247,16 +251,38 @@ impl Scan {
                         .iter()
                         .any(|eye| optics::trace(eye, &faces, &screen, pair, p, phase).is_ok())
                 });
-                let shift = optics::virtual_travel(&cfg) * faces[2 * pair].normal;
+                let normal = if cfg.single {
+                    -faces[pair].normal
+                } else {
+                    faces[2 * pair].normal
+                };
+                let shift = optics::virtual_travel(&cfg) * normal;
+                let image = |p| optics::image_point(&cfg, normal, p);
                 let mut pixels = Vec::new();
                 let mut ray = None;
                 let offset = Vec3::new(SIDE as f32 / 2., SIDE as f32 / 2., 0.) - basis(shift);
                 let mut grid = [[0u8; SIDE * SIDE]; 2];
                 let mut depth = [[f32::INFINITY; SIDE * SIDE]; 2];
                 let corner = screen.center + shift - (screen.u + screen.v) * (screen.width * 0.5);
-                for (i, &(t, ink)) in triangles.iter().enumerate() {
-                    mesh::slice(t.map(|p| p + offset), |j, uv| {
-                        let p = corner + (uv.x * screen.u + uv.y * screen.v) * pitch;
+                for (i, &(world_t, t, ink)) in triangles.iter().enumerate() {
+                    let slice = if cfg.single {
+                        world_t.map(|p| {
+                            basis(image(p) - screen.center)
+                                + Vec3::new(SIDE as f32 / 2., SIDE as f32 / 2., 0.)
+                        })
+                    } else {
+                        t.map(|p| p + offset)
+                    };
+                    mesh::slice(slice, |j, uv| {
+                        let p = if cfg.single {
+                            image(
+                                screen.center - (screen.u + screen.v) * (screen.width * 0.5)
+                                    + (uv.x * screen.u + uv.y * screen.v) * pitch,
+                            )
+                        } else {
+                            let p = corner + (uv.x * screen.u + uv.y * screen.v) * pitch;
+                            p
+                        };
                         for e in 0..2 {
                             let d = p.distance(observers[e].observer);
                             if d < depth[e][j] && eye[e].visible(p, i) {
@@ -273,7 +299,7 @@ impl Scan {
                             continue;
                         }
                         let s = source(col, row);
-                        let q = s + shift;
+                        let q = if cfg.single { image(s) } else { s + shift };
                         let mut eyes = 0u8;
                         for e in 0..2 {
                             if grid[e][j] != 0 {
@@ -390,8 +416,7 @@ impl Scan {
         })
     }
     pub fn eye_elevation(&self) -> f32 {
-        let d =
-            self.cfg.observer - (self.cfg.led_center + Vec3::X * optics::virtual_travel(&self.cfg));
+        let d = self.cfg.observer - optics::image_point(&self.cfg, Vec3::X, self.cfg.led_center);
         d.z.atan2(d.truncate().length()).to_degrees()
     }
     pub fn initial_frame(&self) -> usize {
@@ -399,7 +424,7 @@ impl Scan {
             .max_by_key(|&k| self.frames[k].pixels.iter().filter(|p| p.visible).count())
             .unwrap_or(0)
     }
-    /// Span of the translated plane along its own normal, not arc length or eye range.
+    /// Virtual screen center span along the physical LED normal.
     pub fn sweep_span(&self, visible_only: bool) -> f32 {
         let normal = optics::led(&self.cfg).normal;
         let mut lo = f32::INFINITY;
@@ -409,12 +434,49 @@ impl Scan {
                 continue;
             }
             let a = f.phase + TAU * f.pair as f32 / self.cfg.pairs as f32;
-            let h = optics::virtual_travel(&self.cfg) * normal.dot(Vec3::new(a.cos(), a.sin(), 0.));
+            let h = (optics::image_point(
+                &self.cfg,
+                Vec3::new(a.cos(), a.sin(), 0.),
+                self.cfg.led_center,
+            ) - self.cfg.led_center)
+                .dot(normal);
             lo = lo.min(h);
             hi = hi.max(h);
         }
         (hi - lo).max(0.)
     }
+}
+
+#[cfg(test)]
+#[test]
+fn single_layout_uses_one_reflection_and_an_oriented_virtual_screen() {
+    let model = mesh::Mesh::read(mesh::DEMO.as_bytes(), false).unwrap();
+    let s = Scan::with_layout(
+        6,
+        6000,
+        25,
+        &model,
+        DEFAULT_GAP,
+        DEFAULT_SIZE,
+        64.,
+        6,
+        10.,
+        2,
+    );
+    let f = &s.frames[s.initial_frame()];
+    let mirrors = optics::mirrors(&s.cfg, f.phase);
+    assert_eq!(mirrors.len(), s.cfg.pairs);
+    let m = &mirrors[f.pair];
+    let r = f.ray.as_ref().expect("visible single-reflection sample");
+    assert!((r.virtual_point - m.reflect(r.source)).length() < optics::EPS);
+    assert!((r.virtual_point - r.outer).dot(m.normal) < 0.);
+    let incoming = (r.outer - r.source).normalize();
+    let reflected = incoming - 2. * incoming.dot(m.normal) * m.normal;
+    assert!(reflected.dot((r.eye - r.outer).normalize()) > 0.99999);
+    let led = optics::led(&s.cfg);
+    let image_edge = m.reflect(led.center + led.u) - m.reflect(led.center);
+    assert!(image_edge.distance(led.u) > 0.1);
+    assert!(s.cloud.iter().any(|(p, _)| p.y < -20.) && s.cloud.iter().any(|(p, _)| p.y > 20.));
 }
 
 #[cfg(test)]
@@ -431,7 +493,7 @@ fn reversed_layout_reflects_from_lower_outer_to_upper_inner() {
         64.,
         6,
         10.,
-        true,
+        1,
     );
     let f = &s.frames[s.initial_frame()];
     let ray = f
@@ -634,7 +696,7 @@ mod web {
                 ipd,
                 sub as usize,
                 led_gap,
-                reversed != 0,
+                reversed,
             ),
             None => Scan::with_layout(
                 p as usize,
@@ -646,7 +708,7 @@ mod web {
                 ipd,
                 sub as usize,
                 led_gap,
-                reversed != 0,
+                reversed,
             ),
         });
         let n = s.frames.len();

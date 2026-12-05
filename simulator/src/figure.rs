@@ -7,7 +7,9 @@ pub fn svg(s: &Scan, k: usize, yaw: i32) -> String {
         let yaw = if s.cfg.reversed { 90. } else { -90. };
         scene(s, k, yaw, s.eye_elevation(), 3., 0., -55., true, true)
     } else {
-        let (x, y) = if s.cfg.reversed {
+        let (x, y) = if s.cfg.single {
+            (130., 75.)
+        } else if s.cfg.reversed {
             (-205., 0.)
         } else {
             (240., 100.)
@@ -34,8 +36,7 @@ pub fn scene(
     let towards = Vec3::new(sy * ce, -cy * ce, se);
     let up = towards.cross(right);
     let screen = optics::led(&s.cfg);
-    let travel = optics::virtual_travel(&s.cfg);
-    let focus = screen.center + Vec3::X * travel;
+    let focus = optics::image_point(&s.cfg, Vec3::X, screen.center);
     let scale = 1.15 * zoom;
     let proj = |p: Vec3| {
         let d = p - focus;
@@ -81,7 +82,7 @@ pub fn scene(
     }
     let mirrors = optics::mirrors(&s.cfg, f.phase);
     for (i, m) in mirrors.iter().enumerate() {
-        let color = if i / 2 != f.pair {
+        let color = if (if s.cfg.single { i } else { i / 2 }) != f.pair {
             "#527080"
         } else if i % 2 == 0 {
             "#56dbcb"
@@ -94,14 +95,23 @@ pub fn scene(
             true,
         ));
     }
-    let shift = travel * mirrors[2 * f.pair].normal;
-    let virtual_corners = screen.corners().map(|p| p + shift);
-    let arc: Vec<_> = (0..=48)
-        .map(|i| {
-            let a = (i as f32 / 24. - 1.) * std::f32::consts::PI / s.cfg.pairs as f32;
-            screen.center + travel * Vec3::new(a.cos(), a.sin(), 0.)
-        })
-        .collect();
+    let normal = if s.cfg.single {
+        -mirrors[f.pair].normal
+    } else {
+        mirrors[2 * f.pair].normal
+    };
+    let virtual_corners = screen
+        .corners()
+        .map(|p| optics::image_point(&s.cfg, normal, p));
+    let sweep = |p| {
+        (0..=48)
+            .map(move |i| {
+                let a = (i as f32 / 24. - 1.) * std::f32::consts::PI / s.cfg.pairs as f32;
+                optics::image_point(&s.cfg, Vec3::new(a.cos(), a.sin(), 0.), p)
+            })
+            .collect::<Vec<_>>()
+    };
+    let arc = sweep(screen.center);
     layers.push(shape(
         &arc,
         "id='centre-trajectory' fill='none' stroke='#ac92bf' stroke-dasharray='2 3'",
@@ -169,17 +179,17 @@ pub fn scene(
         let end = arc.len() - 1;
         o.push_str("<g id='sweep-envelope' fill='none' stroke='#59d7ed' stroke-width='1.3' stroke-linejoin='round'>");
         for &j in &[0, end] {
-            let face = corners.map(|c| c + (arc[j] - screen.center));
+            let face = corners.map(|c| sweep(c)[j]);
             for i in 0..4 {
                 o += &shape(&[face[i], face[(i + 1) % 4]], "", false).1;
             }
         }
         for corner in corners {
-            let edge: Vec<_> = arc.iter().map(|p| corner + (*p - screen.center)).collect();
+            let edge = sweep(corner);
             o += &shape(&edge, "", false).1;
         }
         let half = 180. / s.cfg.pairs as f32;
-        write!(o,"</g><text x='18' y='78' fill='#70e0f0' font-size='13'>青线：单对镜从 −{half:.0}° 扫到 +{half:.0}° 的虚屏边界</text>").unwrap();
+        write!(o,"</g><text x='18' y='78' fill='#70e0f0' font-size='13'>青线：从 −{half:.0}° 扫到 +{half:.0}° 的虚屏边界</text>").unwrap();
     }
     o+=&shape(&virtual_corners,"id='virtual-screen' fill='none' stroke='#d8a0ff' stroke-width='1.8' stroke-dasharray='6 4'",true).1;
     let at_eye = towards.dot((s.cfg.observer - focus).normalize()) > 0.99999;
@@ -190,8 +200,9 @@ pub fn scene(
             (r.inner, r.outer)
         };
         let route = [r.eye, second, first, r.source];
+        let single_route = [r.eye, first, r.source];
         o += &shape(
-            &route,
+            if s.cfg.single { &single_route } else { &route },
             "fill='none' stroke='#ffcf69' stroke-width='1.6'",
             false,
         )
@@ -210,7 +221,7 @@ pub fn scene(
         )
     };
     // Fixed apparatus axes, independent of the rotor phase.
-    let (lower_z, lower_height) = if s.cfg.reversed {
+    let (lower_z, lower_height) = if s.cfg.reversed || s.cfg.single {
         (s.cfg.outer_z, s.cfg.outer_height)
     } else {
         (s.cfg.inner_z, s.cfg.inner_height)
@@ -297,7 +308,8 @@ pub fn scene(
     } else {
         ranges.join("；")
     };
-    write!(o,"</g><path d='M0 520H1040' stroke='#304653'/><g fill='#aec6d4' font-size='14'><text x='18' y='543'>转子 {:.2}°　镜对 #{} 当前 {:+.2}°　每步 {:.2}°　可见像素：左 {} / 右 {} / 并集 {}</text><text x='765' y='543'>黄线：光路　紫虚线：反向延长</text></g>",f.phase.to_degrees(),f.pair+1,angle(k%s.frames.len()),step,count(1u8),count(2u8),count(3u8)).unwrap();
+    let mirror_name = if s.cfg.single { "镜片" } else { "镜对" };
+    write!(o,"</g><path d='M0 520H1040' stroke='#304653'/><g fill='#aec6d4' font-size='14'><text x='18' y='543'>转子 {:.2}°　{mirror_name} #{} 当前 {:+.2}°　每步 {:.2}°　可见像素：左 {} / 右 {} / 并集 {}</text><text x='765' y='543'>黄线：光路　紫虚线：反向延长</text></g>",f.phase.to_degrees(),f.pair+1,angle(k%s.frames.len()),step,count(1u8),count(2u8),count(3u8)).unwrap();
     write!(o,"<text x='18' y='564' fill='#aec6d4' font-size='12'>屏幕可见转角：{visible}（假设 LED 全亮，至少一眼可见一部分）</text></svg>").unwrap();
     o
 }

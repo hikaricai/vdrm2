@@ -80,14 +80,16 @@ pub fn mirrors(c: &Config, phase: f32) -> Vec<Rect> {
         let a = phase + std::f32::consts::TAU * i as f32 / c.pairs as f32;
         let n = Vec3::new(a.cos(), a.sin(), 0.0);
         let u = Vec3::new(-a.sin(), a.cos(), 0.0);
-        result.push(Rect {
-            center: n * c.inner_radius + Vec3::Z * c.inner_z,
-            u,
-            v: Vec3::Z,
-            normal: n,
-            width: c.mirror_width(c.inner_radius),
-            height: c.inner_height,
-        });
+        if !c.single {
+            result.push(Rect {
+                center: n * c.inner_radius + Vec3::Z * c.inner_z,
+                u,
+                v: Vec3::Z,
+                normal: n,
+                width: c.mirror_width(c.inner_radius),
+                height: c.inner_height,
+            });
+        }
         result.push(Rect {
             center: n * c.outer_radius + Vec3::Z * c.outer_z,
             u,
@@ -105,6 +107,15 @@ pub fn mirrors(c: &Config, phase: f32) -> Vec<Rect> {
 pub fn virtual_travel(c: &Config) -> f32 {
     let distance = 2. * (c.outer_radius - c.inner_radius);
     if c.reversed { -distance } else { distance }
+}
+
+/// Image of a point for a selected mirror whose outward radial direction is n.
+pub fn image_point(c: &Config, n: Vec3, p: Vec3) -> Vec3 {
+    if c.single {
+        p + 2. * (c.outer_radius - p.dot(n)) * n
+    } else {
+        p + virtual_travel(c) * n
+    }
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -134,6 +145,33 @@ pub fn trace(
     source: Vec3,
     phase: f32,
 ) -> Result<Ray, Reject> {
+    if c.single {
+        let mirror = &faces[pair];
+        let image = mirror.reflect(source);
+        let hit = mirror.hit(c.observer, image).ok_or(Reject::Aperture)?;
+        if (source - hit).dot(mirror.normal) <= EPS
+            || (c.observer - hit).dot(mirror.normal) <= EPS
+            || (hit - source).dot(screen.normal).abs() <= EPS
+        {
+            return Err(Reject::BackFace);
+        }
+        for (start, end) in [(source, hit), (hit, c.observer)] {
+            if faces.iter().any(|face| face.hit(start, end).is_some())
+                || screen.hit(start, end).is_some()
+            {
+                return Err(Reject::Occluded);
+            }
+        }
+        return Ok(Ray {
+            source,
+            inner: hit,
+            outer: hit,
+            eye: c.observer,
+            virtual_point: image,
+            phase_deg: phase.to_degrees(),
+            pair,
+        });
+    }
     let inner = &faces[2 * pair];
     let outer = &faces[2 * pair + 1];
     let (first, second) = if c.reversed {

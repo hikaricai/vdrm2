@@ -7,7 +7,13 @@ fn main() -> Result<()> {
         .position(|s| s == "--original")
         .map(|i| args.remove(i))
         .is_some();
-    let reversed = !original;
+    let layout = if original {
+        0
+    } else if args.iter().any(|s| s == "--reversed") {
+        1
+    } else {
+        2
+    };
     args.retain(|s| s != "--reversed");
     let mut gap = sweep_sim::DEFAULT_GAP;
     let mut size = sweep_sim::DEFAULT_SIZE;
@@ -45,7 +51,7 @@ fn main() -> Result<()> {
     }
     ensure!(
         args.len() == 1 || args.len() == 6 || args.len() == 7,
-        "用法：sweep-sim 输出目录 [镜对数 帧率 转/秒 帧号(从0起) 视角度数 [模型.obj|模型.stl]] [--gap 毫米] [--size 毫米] [--led-gap 毫米] [--original]"
+        "用法：sweep-sim 输出目录 [镜片数 帧率 转/秒 帧号(从0起) 视角度数 [模型.obj|模型.stl]] [--gap 毫米] [--size 毫米] [--led-gap 毫米] [--original|--reversed]"
     );
     let dir = PathBuf::from(&args[0]);
     let (p, f, r, k, a) = if args.len() >= 6 {
@@ -89,14 +95,14 @@ fn main() -> Result<()> {
         "{p} 对镜的 LED 间隙范围为 {min}–{} mm",
         Scan::MAX_LED_GAP
     );
-    let s = Scan::with_layout(p, f, r, &model, gap, size, ipd, sub, led_gap, reversed);
+    let s = Scan::with_layout(p, f, r, &model, gap, size, ipd, sub, led_gap, layout);
     let k = if args.len() == 1 {
         s.initial_frame()
     } else {
         k
     };
     println!(
-        "虚屏沿屏法线：调度相位跨度 {:.2} mm，有可见像素的相位跨度 {:.2} mm",
+        "虚屏中心沿实体 LED 法线：调度相位跨度 {:.2} mm，有可见像素的相位跨度 {:.2} mm",
         s.sweep_span(false),
         s.sweep_span(true)
     );

@@ -5,13 +5,13 @@
 </style>
 <style>#plot{touch-action:none;cursor:grab;user-select:none}#plot:active{cursor:grabbing}#name{max-width:22ch;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#model{max-width:210px}nav,section{gap:10px}h1{font-size:24px}</style>
 <header><h1>01 装置与当前光路</h1><small id="name">左右双金字塔</small></header>
-<section><button id="pick">加载 OBJ / STL</button><input id="model" type="file" accept=".obj,.stl" hidden><button id="demo">恢复左右双塔</button><label>模型最长边 <input id="size" type="number" min="10" max="160" step="any" value="106" style="width:5em">mm</label><label>镜对<select id="pairs"><option>4</option><option selected>6</option></select></label>
+<section><button id="pick">加载 OBJ / STL</button><input id="model" type="file" accept=".obj,.stl" hidden><button id="demo">恢复左右双塔</button><label>模型最长边 <input id="size" type="number" min="10" max="160" step="any" value="106" style="width:5em">mm</label><label><span id="pairsLabel">镜片数</span><select id="pairs"><option>4</option><option selected>6</option></select></label>
 <label>LED 帧/s<select id="fps"><option>3000</option><option selected>6000</option><option>9000</option></select></label>
 <label>机械转/s<select id="rps"><option>10</option><option>20</option><option selected>25</option><option>30</option></select></label>
 <label>瞳距 <input id="ipd" type="number" min="0" max="80" step="any" value="64" style="width:4em">mm</label>
 <label>相位细分<select id="sub"><option value="1">1×（实际帧）</option><option value="3">3×</option><option value="6" selected>6×</option></select></label>
-<label>结构 <select id="layout"><option value="0">下内上外 · 轴上观看</option><option value="1" selected>下外上内 · 外侧观看</option></select></label>
-<label>内外镜间距 <input id="gap" type="number" min="30" max="90" step="any" value="70" style="width:6em">mm</label>
+<label>结构 <select id="layout"><option value="0">下内上外 · 轴上观看</option><option value="1">下外上内 · 外侧观看</option><option value="2" selected>单镜反射 · 中央观看</option></select></label>
+<label><span id="gapLabel">内外镜间距</span> <input id="gap" type="number" min="30" max="90" step="any" value="70" style="width:6em">mm</label>
 <label>LED 到下层内镜（0°） <input id="ledGap" type="number" step="any" style="width:5em" aria-describedby="ledGapRange">mm <small id="ledGapRange"></small></label>
 <label><input id="envelope" type="checkbox" checked>扫掠体边界</label><label><input id="trail" type="checkbox" checked>叠加整圈虚像</label><button id="reset">回到眼位</button><button id="side">侧看装置</button></section>
 <main id="plot" aria-label="装置、屏上像素与可见虚像"><p>正在加载 Rust 光学模型…</p></main>
@@ -22,19 +22,22 @@
 <script>
 'use strict';
 const $=id=>document.getElementById(id);
-let wasm,count=0,timer=null,reversed=+$('layout').value;
-const home=()=>({yaw:reversed?90:-90,elev:wasm.eye_elevation(),z:3,x:0,y:-55});const side=()=>({yaw:20,elev:16,z:1,x:reversed?-205:240,y:reversed?0:100});let cam=side(),drag=null,version=0,gap=70,size=106;
+let wasm,count=0,timer=null,layout=+$('layout').value;
+const home=()=>({yaw:layout===1?90:-90,elev:wasm.eye_elevation(),z:3,x:0,y:-55});
+const side=()=>({yaw:20,elev:16,z:1,x:[240,-205,130][layout],y:[100,0,75][layout]});let cam=side(),drag=null,version=0,gap=70,size=106;
 const read=ptr=>new TextDecoder().decode(new Uint8Array(wasm.memory.buffer,ptr,wasm.text_len()));
 function output(kind){return read(wasm.render(+$('frame').value,cam.yaw,cam.elev,cam.z,cam.x,cam.y,+$('trail').checked,kind,+$('envelope').checked));}
 function draw(){const a=(360*+$('frame').value/count).toFixed(2)+'°';$('deg').textContent=a;$('frame').setAttribute('aria-valuetext',a);$('plot').innerHTML=output(0);}
 function stop(){clearInterval(timer);timer=null;$('play').textContent='慢放';}
 function setup(){stop();const eye=count && cam.yaw===home().yaw && cam.elev===wasm.eye_elevation();
-const layout=+$('layout').value,changed=layout!==reversed;reversed=layout;
+const nextLayout=+$('layout').value,changed=nextLayout!==layout;layout=nextLayout;
+$('gapLabel').textContent=layout===2?'镜半径增量':'内外镜间距';
+$('pairsLabel').textContent=layout===2?'镜片数':'镜对数';
 const pairs=+$('pairs').value,field=$('ledGap'),min=wasm.led_gap_min(pairs),max=wasm.led_gap_max();
 const entered=field.valueAsNumber,ledGap=Number.isFinite(entered)?Math.min(max,Math.max(min,entered)):min;
-field.min=min;field.max=max;field.value=ledGap;field.disabled=!!reversed;$('ledGapRange').textContent=reversed?'LED 固定在下层外圈内':`${min}–${max} mm`;
+field.min=min;field.max=max;field.value=ledGap;field.disabled=layout!==0;$('ledGapRange').textContent=layout!==0?'LED 距镜阵内切圆 10 mm':`${min}–${max} mm`;
 if(Number.isFinite(entered)&&entered!==ledGap)$('status').textContent=`LED 间隙已限制到 ${ledGap} mm`;
-count=wasm.configure(pairs,+$('fps').value,+$('rps').value,gap,size,+$('ipd').value,+$('sub').value,ledGap,reversed);if(changed)cam=side();else if(eye)cam.elev=wasm.eye_elevation();
+count=wasm.configure(pairs,+$('fps').value,+$('rps').value,gap,size,+$('ipd').value,+$('sub').value,ledGap,layout);if(changed)cam=side();else if(eye)cam.elev=wasm.eye_elevation();
 $('frame').max=count-1;$('frame').value=wasm.initial_frame();draw();}
 function step(d){$('frame').value=(+$('frame').value+d+count)%count;draw();}
 function save(kind){const name=`sweep-${$('name').textContent.replace(/[^\w.\-\u4e00-\u9fff]/g,'_')}-${size}mm-${$('pairs').value}p-${gap}mm-led${$('ledGap').value}mm-${$('fps').value}fps-${$('rps').value}rps`+(kind?'.csv':`-k${$('frame').value}.svg`);
